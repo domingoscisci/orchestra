@@ -66,6 +66,7 @@ var localLinuxFilesystems = new Set([
   "tmpfs",
   "overlay"
 ]);
+var powershellTimeout = 1e4;
 function resolveOrchestraDataDirectory(directoryName, env = process.env, os = platform(), home = homedir()) {
   const paths = os === "win32" ? win32 : posix;
   let path;
@@ -136,7 +137,7 @@ async function checkLocalFilesystem(path) {
       const type = after?.split(" ")[0];
       const point = fields?.[4]?.replace(/\\040/g, " ").replace(/\\134/g, "\\");
       return point && type ? { point, type } : undefined;
-    }).filter((entry) => !!entry && (target === entry.point || target.startsWith(`${entry.point}${sep}`))).sort((a, b) => b.point.length - a.point.length)[0];
+    }).filter((entry) => !!entry && (target === entry.point || target.startsWith(entry.point.endsWith(sep) ? entry.point : `${entry.point}${sep}`))).sort((a, b) => b.point.length - a.point.length)[0];
     if (!mount || !localLinuxFilesystems.has(mount.type)) {
       throw new Error("Unsupported or non-local filesystem");
     }
@@ -172,7 +173,10 @@ async function checkLocalFilesystem(path) {
       "-NonInteractive",
       "-Command",
       script
-    ], { env: { ...process.env, ORCHESTRA_DRIVE: drive.replace(":", "") } });
+    ], {
+      env: { ...process.env, ORCHESTRA_DRIVE: drive.replace(":", "") },
+      timeout: powershellTimeout
+    });
     return;
   }
   throw new Error("Unsupported operating system");
@@ -183,7 +187,7 @@ async function windowsIdentity() {
     "-NonInteractive",
     "-Command",
     "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
-  ]);
+  ], { timeout: powershellTimeout });
   const sid = stdout.trim();
   if (!/^S-1-\d+(?:-\d+)+$/.test(sid)) {
     throw new Error("Could not verify current Windows user");
@@ -218,7 +222,8 @@ async function setAndVerifyWindowsAcl(path, directory, sid) {
       ...process.env,
       ORCHESTRA_ACL_PATH: path,
       ORCHESTRA_ACL_SID: sid
-    }
+    },
+    timeout: powershellTimeout
   });
 }
 async function rejectSymlinkPath(path) {

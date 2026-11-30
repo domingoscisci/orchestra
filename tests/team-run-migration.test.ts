@@ -8,7 +8,7 @@ describe("synthetic TeamRun migration", () => {
       "--experimental-strip-types",
       fileURLToPath(new URL("./team-run-migration-node.mjs", import.meta.url)),
     ], { encoding: "utf8" })
-    expect(result.status).toBe(0)
+    expect(result.status).toBe(0, result.stderr || result.stdout)
     expect(result.stderr).not.toContain("Error")
   })
 })

@@ -14,6 +14,8 @@ import {
 
 const roots: string[] = []
 const execFile = promisify(execFileCallback)
+// PowerShell-backed ACL checks exceed Bun's 5-second default on hosted Windows.
+const windowsTestTimeout = 30_000
 
 async function expectWindowsAcl(path: string, directory: boolean) {
   const script = [
@@ -29,7 +31,10 @@ async function expectWindowsAcl(path: string, directory: boolean) {
   ].join("; ")
   await execFile("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-Command", script,
-  ], { env: { ...process.env, ACL_PATH: path } })
+  ], {
+    env: { ...process.env, ACL_PATH: path },
+    timeout: 10_000,
+  })
 }
 async function temporaryRoot() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "orchestra-path-test-")))
@@ -107,7 +112,7 @@ describe("secure shared Orchestra data path", () => {
       await expectWindowsAcl(directory, true)
       await expectWindowsAcl(database, false)
     }
-  })
+  }, windowsTestTimeout)
 
   test("rejects symlinked and known cloud-synchronized paths", async () => {
     const root = await temporaryRoot()
@@ -129,7 +134,7 @@ describe("secure shared Orchestra data path", () => {
       process.platform,
       root,
     )).toThrow("Cloud-synchronized")
-  })
+  }, windowsTestTimeout)
 
   test("repairs an existing directory's broad POSIX mode before verifying it", async () => {
     if (process.platform === "win32") return

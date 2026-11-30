@@ -19,6 +19,7 @@ const knownCloudPath = /(?:^|[\\/])(?:cloudstorage|cloud files|icloud drive|mobi
 const localLinuxFilesystems = new Set([
   "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "tmpfs", "overlay",
 ])
+const powershellTimeout = 10_000
 
 export function resolveOrchestraDataDirectory(
   directoryName: string,
@@ -103,7 +104,12 @@ async function checkLocalFilesystem(path: string) {
         return point && type ? { point, type } : undefined
       })
       .filter((entry): entry is { point: string; type: string } =>
-        !!entry && (target === entry.point || target.startsWith(`${entry.point}${sep}`)),
+        !!entry && (
+          target === entry.point ||
+          target.startsWith(entry.point.endsWith(sep)
+            ? entry.point
+            : `${entry.point}${sep}`)
+        ),
       )
       .sort((a, b) => b.point.length - a.point.length)[0]
     if (!mount || !localLinuxFilesystems.has(mount.type)) {
@@ -143,7 +149,10 @@ async function checkLocalFilesystem(path: string) {
     ].join("; ")
     await execFile("powershell.exe", [
       "-NoProfile", "-NonInteractive", "-Command", script,
-    ], { env: { ...process.env, ORCHESTRA_DRIVE: drive.replace(":", "") } })
+    ], {
+      env: { ...process.env, ORCHESTRA_DRIVE: drive.replace(":", "") },
+      timeout: powershellTimeout,
+    })
     return
   }
   throw new Error("Unsupported operating system")
@@ -155,7 +164,7 @@ async function windowsIdentity() {
     "-NonInteractive",
     "-Command",
     "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-  ])
+  ], { timeout: powershellTimeout })
   const sid = stdout.trim()
   if (!/^S-1-\d+(?:-\d+)+$/.test(sid)) {
     throw new Error("Could not verify current Windows user")
@@ -193,6 +202,7 @@ async function setAndVerifyWindowsAcl(path: string, directory: boolean, sid: str
       ORCHESTRA_ACL_PATH: path,
       ORCHESTRA_ACL_SID: sid,
     },
+    timeout: powershellTimeout,
   })
 }
 
