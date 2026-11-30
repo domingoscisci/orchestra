@@ -21,7 +21,8 @@ async function expectWindowsAcl(path: string, directory: boolean) {
   const script = [
     "$p = $env:ACL_PATH",
     "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-    "$acl = Get-Acl -LiteralPath $p -ErrorAction Stop",
+    `$info = New-Object ${directory ? "System.IO.DirectoryInfo" : "System.IO.FileInfo"}($p)`,
+    "$acl = $info.GetAccessControl()",
     "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))",
     "if (-not $acl.AreAccessRulesProtected -or $acl.Owner -ne $sid -or $rules.Count -ne 1) { exit 1 }",
     "if ($rules[0].IdentityReference.Value -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl)) { exit 2 }",

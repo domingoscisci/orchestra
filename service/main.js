@@ -197,18 +197,20 @@ async function windowsIdentity() {
 async function setAndVerifyWindowsAcl(path, directory, sid) {
   const rule = directory ? "$r = New-Object System.Security.AccessControl.FileSystemAccessRule($s, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')" : "$r = New-Object System.Security.AccessControl.FileSystemAccessRule($s, 'FullControl', 'Allow')";
   const type = directory ? "System.Security.AccessControl.DirectorySecurity" : "System.Security.AccessControl.FileSecurity";
+  const infoType = directory ? "System.IO.DirectoryInfo" : "System.IO.FileInfo";
   const script = [
     "$p = $env:ORCHESTRA_ACL_PATH",
     "$s = New-Object System.Security.Principal.SecurityIdentifier($env:ORCHESTRA_ACL_SID)",
+    `$i = New-Object ${infoType}($p)`,
     `$a = New-Object ${type}`,
     "$a.SetAccessRuleProtection($true, $false)",
-    "$old = Get-Acl -LiteralPath $p -ErrorAction Stop",
+    "$old = $i.GetAccessControl()",
     "if ($old.Owner -ne $s.Value) { exit 11 }",
     "$a.SetOwner($s)",
     rule,
     "[void]$a.AddAccessRule($r)",
-    "Set-Acl -LiteralPath $p -AclObject $a -ErrorAction Stop",
-    "$v = Get-Acl -LiteralPath $p -ErrorAction Stop",
+    "$i.SetAccessControl($a)",
+    "$v = $i.GetAccessControl()",
     "$rules = @($v.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))",
     "if (-not $v.AreAccessRulesProtected -or $v.Owner -ne $s.Value -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $s.Value -or $rules[0].AccessControlType -ne 'Allow' -or (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl)) { exit 10 }"
   ].join("; ");
