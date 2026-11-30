@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createServer as createHttpServer, type Server } from "node:http"
-import { createServer as createNetServer } from "node:net"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { connect, createServer as createNetServer } from "node:net"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url))
-const root = await mkdtemp(join(tmpdir(), "orchestra-service-config-"))
+const root = await realpath(await mkdtemp(join(tmpdir(), "orchestra-service-config-")))
 const dataDirectory = join(root, "data")
 // On every platform the service's fallback directory resolves inside this
 // fake home, so a pre-fix build cannot find the discovery file by accident.
@@ -27,6 +27,7 @@ let upstreamPort = 0
 let recorded: Recorded[] = []
 let child: ReturnType<typeof Bun.spawn> | undefined
 let servicePort = 0
+let upstreamMode: "normal" | "error500" | "large" | "hang" = "normal"
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -79,19 +80,6 @@ beforeAll(async () => {
     recursive: true,
   })
 
-  // Mirrors the plugin route (src/index.ts:100-107): it decodes the ID and
-  // looks it up through the host session API, so an ID that changes when
-  // decoded is not a host-issued ID and resolves to 503.
-  const revalidatesToUnknown = (path?: string) => {
-    const segment = path?.match(/^\/v1\/sessions\/([^/]+)\/team$/)?.[1]
-    if (segment === undefined) return false
-    try {
-      return decodeURIComponent(segment) !== segment
-    } catch {
-      return true
-    }
-  }
-
   upstream = createHttpServer(async (request_, response) => {
     const chunks: Buffer[] = []
     for await (const chunk of request_) chunks.push(chunk as Buffer)
@@ -103,9 +91,15 @@ beforeAll(async () => {
         ? {}
         : { method: request_.method, ...(body ? { body } : {}) }),
     })
-    if (revalidatesToUnknown(request_.url)) {
-      response.writeHead(503, { "content-type": "application/json" })
-        .end('{"error":"session_status_unavailable"}')
+    if (upstreamMode === "hang") return
+    if (upstreamMode === "error500") {
+      response.writeHead(500, { "content-type": "application/json" })
+        .end("x".repeat(1_100_000))
+      return
+    }
+    if (upstreamMode === "large") {
+      response.writeHead(200, { "content-type": "application/json" })
+        .end("x".repeat(1_100_000))
       return
     }
     response.writeHead(200, { "content-type": "application/json" })
@@ -125,7 +119,7 @@ beforeAll(async () => {
   })
 
   servicePort = await freePort()
-  child = Bun.spawn(["bun", "service/main.ts"], {
+  child = Bun.spawn(["bun", "service/main.js"], {
     cwd: projectRoot,
     env: {
       ...process.env,
@@ -226,23 +220,16 @@ describe("Orchestra service configuration", () => {
     }
   })
 
-  test("forwards encoded IDs undecoded and leaves revalidation to the plugin", async () => {
-    // Cross-layer dependency: the service treats the path segment as opaque
-    // and neither decodes nor normalizes it. Decoding and validation belong to
-    // the plugin, which rejects IDs that do not resolve through the host
-    // session API (src/index.ts:100-107). The stub above mirrors that rule, so
-    // these inputs are forwarded byte-for-byte and are not accepted sessions.
+  test("rejects encoded session segments before contacting upstream", async () => {
+    // The relay accepts only safe, unencoded session segments. Encoded
+    // traversal and separators are rejected here; the plugin also revalidates
+    // every segment before touching the host.
     for (const segment of ["a%2Fb", "..%2F..%2Fetc"]) {
       recorded = []
       const response = await request(`/v1/sessions/${segment}/team`)
 
-      expect(response.status).toBe(503)
-      expect(await response.json()).toEqual({
-        error: "session_status_unavailable",
-      })
-      expect(recorded.map((item) => item.path)).toEqual([
-        `/v1/sessions/${segment}/team`,
-      ])
+      expect(response.status).toBe(404)
+      expect(recorded).toEqual([])
     }
   })
 
@@ -312,6 +299,112 @@ describe("Orchestra service configuration", () => {
         url: `http://127.0.0.1:${upstreamPort}`,
         token: discoveryToken,
       })
+    }
+  })
+
+  test("forwards the board GET unchanged", async () => {
+    recorded = []
+    const response = await request("/v1/sessions/session-1/board")
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      active: false,
+      path: "/v1/sessions/session-1/board",
+    })
+    expect(recorded).toEqual([{
+      path: "/v1/sessions/session-1/board",
+      authorization: `Bearer ${discoveryToken}`,
+    }])
+  })
+
+  test("rejects non-GET board routes without upstream calls", async () => {
+    recorded = []
+    for (const path of [
+      "/v1/sessions/session-1/board",
+      "/v1/sessions//board",
+      "/v1/sessions/session-1/board/extra",
+    ]) {
+      const response = await request(path, { method: "POST" })
+      expect(response.status).toBe(404)
+    }
+    for (const path of [
+      "/v1/sessions/session-1/board?x=1",
+      "/v1/sessions/session-1/board/",
+    ]) {
+      const response = await request(path)
+      expect(response.status).toBe(404)
+    }
+    expect(recorded).toEqual([])
+  })
+
+  test("rejects inbound bodies and closes the connection", async () => {
+    recorded = []
+    const response = await request("/v1/sessions/session-1/team", {
+      method: "POST",
+      body: "unexpected",
+      // Fetch requires duplex for streaming bodies; a string is a fixed body.
+      duplex: "half",
+    } as RequestInit)
+    expect(response.status).toBe(400)
+    expect(response.headers.get("connection")).toBe("close")
+    expect(recorded).toEqual([])
+  })
+
+  test("times out slowly received headers", async () => {
+    const started = Date.now()
+    const rawResponse = await new Promise<string>((resolve, reject) => {
+      const socket = connect(servicePort, "127.0.0.1")
+      let received = ""
+      socket.setEncoding("utf8")
+      socket.on("data", (chunk) => { received += chunk })
+      socket.once("error", reject)
+      socket.once("close", () => resolve(received))
+      socket.once("connect", () => {
+        socket.write(
+          "GET /health HTTP/1.1\r\n" +
+          "Host: 127.0.0.1\r\n",
+        )
+      })
+    })
+    const elapsed = Date.now() - started
+    expect(rawResponse.includes("408 Request Timeout") || rawResponse === "")
+      .toBe(true)
+    expect(elapsed).toBeGreaterThanOrEqual(3_000)
+    expect(elapsed).toBeLessThan(14_000)
+  }, 15_000)
+
+  test("normalizes an upstream 5xx without forwarding its body", async () => {
+    upstreamMode = "error500"
+    try {
+      const response = await request("/v1/sessions/session-1/team")
+      expect(response.status).toBe(502)
+      expect(await response.text()).toBe('{"error":"upstream_error"}')
+    } finally {
+      upstreamMode = "normal"
+    }
+  })
+
+  test("rejects an oversized upstream body", async () => {
+    upstreamMode = "large"
+    try {
+      const response = await request("/v1/sessions/session-1/team")
+      expect(response.status).toBe(502)
+      expect(await response.text()).toBe('{"error":"upstream_too_large"}')
+    } finally {
+      upstreamMode = "normal"
+    }
+  })
+
+  test("bounds a hung upstream request", async () => {
+    upstreamMode = "hang"
+    try {
+      const started = Date.now()
+      const response = await request("/v1/sessions/session-1/team")
+      expect(response.status).toBe(503)
+      expect(await response.text()).toBe('{"error":"service_unavailable"}')
+      expect(Date.now() - started).toBeLessThan(3000)
+    } finally {
+      upstreamMode = "normal"
     }
   })
 })

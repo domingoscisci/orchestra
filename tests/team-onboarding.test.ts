@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonicalApprovalPayload } from "../src/core"
+import { createTeamRunTestStore } from "./team-run-test-store"
 
 mock.module("@opencode/plugin", () => ({
   Plugin: { define: (definition: unknown) => definition },
@@ -16,7 +17,9 @@ const { default: plugin } = await import("../src/index") as unknown as {
 const lead = "lead"
 const roster = [{ name: "Dev", agent: "developer" }, { name: "Review", agent: "developer" }]
 const domains = [{ name: "Quality", lead: "Review", members: ["Dev", "Review"] }]
-const serviceDataDirectory = await mkdtemp(join(tmpdir(), "orchestra-service-test-"))
+const serviceDataDirectory = await realpath(
+  await mkdtemp(join(tmpdir(), "orchestra-service-test-")),
+)
 process.env.ORCHESTRA_DATA_DIRECTORY = serviceDataDirectory
 
 describe("Orchestra team setup smoke tests", () => {
@@ -24,7 +27,11 @@ describe("Orchestra team setup smoke tests", () => {
   let tools: Record<string, { execute: (input: any, context: any) => Promise<any> }>
   let sessions: Map<string, any>
   let storage: Map<string, unknown>
+  let legacyKV: Map<string, unknown>
+  let legacyGetCalls: string[]
+  let failLegacyGet = false
   let prompts: Map<string, string>
+  let syntheticMessages: Array<{ sessionID: string; text: string }>
   let removed: string[]
   let events: string[]
   let queuedEvents: Array<{ event: any; resolve: () => void }>
@@ -42,6 +49,7 @@ describe("Orchestra team setup smoke tests", () => {
   let permissionHooks: Array<(event: any) => void> = []
   let permissionCalls: any[] = []
   let permissionEffects: string[] = []
+  let permissionMessages: string[] = []
   let pausePermissionCalls = false
   let permissionReleases: Array<() => void> = []
   let permissionBarrierWaiters = 0
@@ -49,6 +57,8 @@ describe("Orchestra team setup smoke tests", () => {
   let permissionAPI: any
   let failRemove = new Set<string>()
   let nextID: number
+  let duringSwitch: (() => void) | undefined
+  let teamRunStore: ReturnType<typeof createTeamRunTestStore>
 
   const legacyStatePath = () => join(directory, ".opencode", "orchestra", "teams", "main.json")
   const teamKey = (mainSessionID = "main") => `team:${mainSessionID}`
@@ -71,7 +81,18 @@ describe("Orchestra team setup smoke tests", () => {
       "main", { id: "main", title: "Project", agent: "build", directory },
     ]])
     storage = new Map()
+    legacyKV = new Map()
+    legacyGetCalls = []
+    failLegacyGet = false
+    teamRunStore = createTeamRunTestStore(
+      storage,
+      (operation) => operation === "mutate"
+        ? failStorageSet ? "storage set failed" : undefined
+        : failStorageRemove ? "storage remove failed" : undefined,
+    )
+    duringSwitch = undefined
     prompts = new Map()
+    syntheticMessages = []
     failCreateAt = 0
     failPrompt = false
     failStorageSet = false
@@ -82,6 +103,7 @@ describe("Orchestra team setup smoke tests", () => {
     permissionHooks = []
     permissionCalls = []
     permissionEffects = []
+    permissionMessages = []
     pausePermissionCalls = false
     permissionReleases = []
     permissionBarrierWaiters = 0
@@ -108,6 +130,10 @@ describe("Orchestra team setup smoke tests", () => {
         prompts.set(sessionID, text)
         if (failPrompt) throw new Error("prompt failed")
       },
+      synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => {
+        events.push(`synthetic:${sessionID}`)
+        syntheticMessages.push({ sessionID, text })
+      },
       context: async () => [],
       remove: async ({ sessionID }: { sessionID: string }) => {
         if (failRemove.has(sessionID)) throw new Error("remove failed")
@@ -119,6 +145,7 @@ describe("Orchestra team setup smoke tests", () => {
         if (failSwitch) throw new Error("switch failed")
         const value = sessions.get(sessionID)
         sessions.set(sessionID, { ...value, agent })
+        duringSwitch?.()
       },
     }
     const agents = {
@@ -171,9 +198,11 @@ describe("Orchestra team setup smoke tests", () => {
           action: input.action,
           effect: hostPermissionEffect,
           message: "",
+          metadata: input.metadata,
         }
         permissionHooks.forEach((hook) => hook(event))
         permissionEffects.push(event.effect)
+        permissionMessages.push(event.message)
         if (pausePermissionCalls) {
           permissionBarrierWaiters++
           if (permissionBarrierWaiters === 2) permissionBarrierArrived?.()
@@ -188,7 +217,14 @@ describe("Orchestra team setup smoke tests", () => {
       session,
       agent: agents,
       storage: {
-        get: async (key: string) => storage.get(key),
+        get: async (key: string) => {
+          if (key.startsWith("team:")) {
+            legacyGetCalls.push(key)
+            if (failLegacyGet) throw new Error("legacy KV read failed")
+            return legacyKV.get(key)
+          }
+          return storage.get(key)
+        },
         set: async (key: string, value: unknown) => {
           if (failStorageSet && key.startsWith("team:")) {
             throw new Error("storage set failed")
@@ -200,6 +236,7 @@ describe("Orchestra team setup smoke tests", () => {
           storage.delete(key)
         },
       },
+      teamRunStore,
       permission: permissionAPI,
       event,
       location: { directory },
@@ -210,6 +247,7 @@ describe("Orchestra team setup smoke tests", () => {
         }),
       },
     }
+    if (!pluginContext.teamRunStore) throw new Error("test store missing")
     cleanup = await plugin.setup(pluginContext)
   })
 
@@ -257,6 +295,43 @@ describe("Orchestra team setup smoke tests", () => {
     await activate()
     await expect(readFile(teamConfigPath(), "utf8"))
       .rejects.toMatchObject({ code: "ENOENT" })
+  })
+
+  test("activation preflight allows a missing legacy KV key", async () => {
+    await activate()
+    expect(legacyGetCalls).toEqual(["team:main", "team:main"])
+    expect(sessions.size).toBe(3)
+  })
+
+  test.each([
+    ["valid", { teamRun: { id: "legacy" }, teamMembers: [], domains: [] }],
+    ["malformed", { old: true }],
+  ])("activation blocks when a %s legacy KV value exists", async (_kind, value) => {
+    legacyKV.set(teamKey(), value)
+    await expect(activate()).rejects.toThrow(
+      "Open it with that version, or start a new root session",
+    )
+    expect(legacyGetCalls).toEqual(["team:main"])
+    expect(legacyKV.get(teamKey())).toEqual(value)
+    expect(sessions.size).toBe(1)
+    expect(storage.has(teamKey())).toBe(false)
+  })
+
+  test("a legacy team in another root does not block a new SQLite team", async () => {
+    const legacy = { old: true }
+    legacyKV.set("team:other-root", legacy)
+    await activate({ roster: [], domains: [] })
+    expect(legacyGetCalls).toEqual(["team:main", "team:main"])
+    expect(legacyKV.get("team:other-root")).toEqual(legacy)
+    expect(storage.has(teamKey())).toBe(true)
+  })
+
+  test("activation fails closed when the legacy KV read throws", async () => {
+    failLegacyGet = true
+    await expect(activate()).rejects.toThrow("legacy KV read failed")
+    expect(legacyGetCalls).toEqual(["team:main"])
+    expect(sessions.size).toBe(1)
+    expect(storage.has(teamKey())).toBe(false)
   })
 
   test("removes the agent-callable switch_agent tool but keeps lifecycle switches", async () => {
@@ -385,15 +460,115 @@ describe("Orchestra team setup smoke tests", () => {
 
   test("native permission gates activation and records its decision", async () => {
     const requestId = crypto.randomUUID()
-    await activate({ requestId, roster: [], domains: [] })
+    await activate({
+      requestId, teamName: "DASSI Team", roster: [], domains: [],
+    })
     expect(permissionCalls[0]).toMatchObject({
       action: "orchestra.activate_team",
       sessionID: "main",
       resources: expect.arrayContaining(["lead:lead"]),
+      metadata: { teamName: "DASSI Team" },
     })
+    expect(permissionMessages[0])
+      .toBe('Review activation of Orchestra team “DASSI Team” before allowing it.')
     expect((storage.get("orchestra:audit:v1:main") as any[])[0])
       .toMatchObject({ operation: "activate_team", decision: "allowed", requestId })
     expect([...sessions.keys()]).toEqual(["main"])
+  })
+
+  test("native permission rejection before tool execution is recorded in audit", async () => {
+    await emit({
+      type: "permission.asked",
+      created: 1_800_000_000_000,
+      data: {
+        id: "native-permission-1",
+        sessionID: "main",
+        action: "orchestra.activate_team",
+        resources: ["project:demo", "team-guide:none"],
+        metadata: {},
+      },
+    })
+    await emit({
+      type: "permission.replied",
+      created: 1_800_000_000_000,
+      data: {
+        sessionID: "main",
+        requestID: "native-permission-1",
+        reply: "reject",
+      },
+    })
+
+    expect(storage.get("orchestra:audit:v1:main")).toMatchObject([{
+      at: 1_800_000_000_000,
+      operation: "activate_team",
+      decision: "denied",
+      permissionRequestId: "native-permission-1",
+      resources: ["project:demo", "team-guide:none"],
+    }])
+    const { url, token } = await pluginApi()
+    const response = await fetch(`${url}/v1/sessions/main/audit`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    expect(await response.json()).toMatchObject({
+      events: [{ operation: "activate_team", decision: "denied" }],
+    })
+
+    sessions.set("child-audit", {
+      id: "child-audit", parentID: "main", agent: "developer", directory,
+    })
+    const childResponse = await fetch(`${url}/v1/sessions/child-audit/audit`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    expect(await childResponse.json()).toEqual({ events: [] })
+  })
+
+  test("native permission rejection is not double-recorded for permission.assert", async () => {
+    await emit({
+      type: "permission.asked",
+      data: {
+        id: "assert-permission-1",
+        sessionID: "main",
+        action: "orchestra.activate_team",
+        resources: ["project:demo"],
+        metadata: { orchestraAudit: true },
+      },
+    })
+    await emit({
+      type: "permission.replied",
+      data: {
+        sessionID: "main",
+        requestID: "assert-permission-1",
+        reply: "reject",
+      },
+    })
+
+    expect(storage.has("orchestra:audit:v1:main")).toBe(false)
+  })
+
+  test("native rejection keeps an explicit marker when resources exceed audit limits", async () => {
+    await emit({
+      type: "permission.asked",
+      data: {
+        id: "native-permission-large",
+        sessionID: "main",
+        action: "orchestra.activate_team",
+        resources: Array.from({ length: 101 }, (_, index) => `resource:${index}`),
+        metadata: {},
+      },
+    })
+    await emit({
+      type: "permission.replied",
+      data: {
+        sessionID: "main",
+        requestID: "native-permission-large",
+        reply: "reject",
+      },
+    })
+
+    expect(storage.get("orchestra:audit:v1:main")).toMatchObject([{
+      decision: "denied",
+      resources: ["Resources omitted: audit size limit exceeded"],
+    }])
   })
 
   test("denied native permission causes no side effects and is audited", async () => {
@@ -532,17 +707,17 @@ describe("Orchestra team setup smoke tests", () => {
     let arrived!: () => void
     const bothPrompted = new Promise<void>((resolve) => { arrived = resolve })
     permissionBarrierArrived = arrived
-    const calls = [
-      activate({ requestId, roster: [], domains: [] }),
-      activate({ requestId, roster: [], domains: [] }),
-    ]
+    const firstCall = activate({ requestId, roster: [], domains: [] })
+    // Keep the first release tied to the first call, not permission arrival order.
+    while (permissionBarrierWaiters < 1) await Bun.sleep(1)
+    const secondCall = activate({ requestId, roster: [], domains: [] })
     await bothPrompted
     permissionReleases[0]()
-    const first = await calls[0]
+    const first = await firstCall
     const now = Date.now()
     const clock = spyOn(Date, "now").mockReturnValue(now + 120_001)
     permissionReleases[1]()
-    const second = await calls[1]
+    const second = await secondCall
     clock.mockRestore()
     pausePermissionCalls = false
 
@@ -555,7 +730,7 @@ describe("Orchestra team setup smoke tests", () => {
       .toEqual([`switch:${lead}`])
     expect(JSON.parse(first.content)).toMatchObject({ active: true, team: { teamRun: {} } })
     expect(JSON.parse(second.content)).toMatchObject({ state: "activated" })
-  })
+  }, 30_000)
 
   test("an expired pending receipt is replaced and a failed retry records failure", async () => {
     const requestId = crypto.randomUUID()
@@ -623,6 +798,19 @@ describe("Orchestra team setup smoke tests", () => {
       "orchestra.activate_team",
       "orchestra.complete_team",
     ])
+  })
+
+  test("complete_team restores the team agent if its revision changes during switch", async () => {
+    await activate({ roster: [], domains: [] })
+    duringSwitch = () => {
+      const stored = storage.get(teamKey()) as any
+      teamRunStore.mutate("main", (team) => ({ ...team!, teamMembers: stored.teamMembers }))
+      duringSwitch = undefined
+    }
+
+    await expect(complete()).rejects.toThrow("revision conflict")
+    expect(storage.has(teamKey())).toBe(true)
+    expect(sessions.get("main").agent).toBe(lead)
   })
 
   test("complete_team refuses an unavailable persisted original agent", async () => {
@@ -751,6 +939,30 @@ describe("Orchestra team setup smoke tests", () => {
     expect(await response.json()).toEqual({ active: false })
   })
 
+  test("session status warns for a legacy root without exposing its data", async () => {
+    const legacy = { private: "not in response" }
+    legacyKV.set(teamKey(), legacy)
+    sessions.set("child", { id: "child", parentID: "main", directory })
+    const { url, token } = await pluginApi()
+    const headers = { authorization: `Bearer ${token}` }
+
+    const root = await fetch(`${url}/v1/sessions/main/team`, { headers })
+    expect(root.status).toBe(200)
+    expect(await root.json()).toEqual({ active: false, legacy: true })
+    const child = await fetch(`${url}/v1/sessions/child/team`, { headers })
+    expect(await child.json()).toEqual({ active: false })
+    expect(legacyKV.get(teamKey())).toEqual(legacy)
+  })
+
+  test("session status fails closed when the legacy KV read fails", async () => {
+    failLegacyGet = true
+    const { url, token } = await pluginApi()
+    const response = await fetch(`${url}/v1/sessions/main/team`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+    expect(response.status).toBe(503)
+  })
+
   test("activation failure preserves its error and can be retried with the same ID", async () => {
     failSwitch = true
     const requestId = "f6c59afd-8e32-4f63-b2dc-595e2c5d6e3f"
@@ -858,7 +1070,8 @@ describe("Orchestra team setup smoke tests", () => {
     expect(guide).toContain("  - **R — Review** (reviewer)\n    - **D — Dev** (developer)")
     expect(guide).toContain("**Quality** — lead: R (Review); members: D (Dev), R (Review)")
     expect(guide).toContain("roster member, regardless of hierarchy level.")
-    expect(guide).toContain("Assignment authority does not change the reporting hierarchy.")
+    expect(guide.replace(/\s+/g, " "))
+      .toContain("Assignment authority does not change the reporting hierarchy.")
     expect(events.indexOf(`create:${childIDs[1]}`)).toBeLessThan(events.indexOf(`switch:${lead}`))
     expect(sessions.get("main").agent).toBe(lead)
   })
@@ -1027,22 +1240,45 @@ describe("Orchestra team setup smoke tests", () => {
     expect(state.domains).toEqual([])
   })
 
+  const createTaskRecord = async (
+    title: string,
+    sessionID = "main",
+    assignee?: string,
+  ) => {
+    const output = await tools.create_task.execute({
+      title,
+      description: `${title} description`,
+      ...(assignee ? { assignee } : {}),
+    }, { sessionID })
+    return JSON.parse(output.content) as { taskId: string; status: string }
+  }
+
   test("assigns in the background and records ACK without notifying the parent", async () => {
     await activate({ roster: [{ name: "Dev", agent: "developer" }], domains: [] })
+    const task = await createTaskRecord("Implement the requested change")
     const created = JSON.parse((await tools.assign_task.execute({
       agent: "Dev",
-      task: "Implement the requested change",
+      taskId: task.taskId,
     }, { sessionID: "main" })).content)
 
-    expect(created).toMatchObject({ status: "pending_ack", assignee: "D" })
+    expect(created).toMatchObject({
+      status: "pending_ack",
+      assignee: "D",
+      taskId: task.taskId,
+    })
+    expect(prompts.get("child-1")).toContain(task.taskId)
     expect(prompts.get("child-1")).toContain(created.assignmentId)
     expect(prompts.get("child-1")).toContain("tools.orchestra.acknowledge_task")
     expect(prompts.has("main")).toBe(false)
     expect((storage.get(teamKey()) as any).teamMembers[1].assignment)
-      .toMatchObject({ id: created.assignmentId, status: "pending_ack" })
+      .toMatchObject({
+        id: created.assignmentId,
+        status: "pending_ack",
+        taskId: task.taskId,
+      })
 
     await tools.acknowledge_task.execute({
-      assignmentId: created.assignmentId,
+      taskId: task.taskId,
       status: "started",
     }, { sessionID: "child-1" })
     expect((storage.get(teamKey()) as any).teamMembers[1].assignment.status)
@@ -1055,49 +1291,78 @@ describe("Orchestra team setup smoke tests", () => {
     expect(inspection.assignment).toMatchObject({
       id: created.assignmentId,
       status: "started",
+      taskId: task.taskId,
     })
 
     await tools.report_task.execute({
-      assignmentId: created.assignmentId,
+      taskId: task.taskId,
       outcome: "completed",
       summary: "Implemented the change; 3 tests pass.",
+      filesModified: ["src/feature.ts"],
+      tests: [{ name: "feature test", result: "passed" }],
+      references: ["TASK-123456"],
     }, { sessionID: "child-1" })
-    expect((storage.get(teamKey()) as any).teamMembers[1].assignment)
+    const persistedTeam = storage.get(teamKey()) as any
+    expect(persistedTeam.teamMembers[1].assignment)
       .toMatchObject({ status: "completed", summary: "Implemented the change; 3 tests pass." })
-    expect(prompts.get("main")).toContain(
-      "🤖 **Dev** · **Task completed**\n\nImplemented the change; 3 tests pass.",
-    )
-    expect(prompts.get("main")).toEndWith(
-      `Task ID: \`${created.assignmentId}\``,
-    )
+    expect(persistedTeam.board.executions.at(-1).report).toMatchObject({
+      summary: "Implemented the change; 3 tests pass.",
+      filesModified: ["src/feature.ts"],
+      tests: [{ name: "feature test", result: "passed" }],
+      references: ["TASK-123456"],
+    })
+    expect(prompts.has("main")).toBe(false)
+    expect(syntheticMessages).toEqual([{
+      sessionID: "main",
+      text: `Orchestra task ${task.taskId} report recorded (outcome: completed).`,
+    }])
+
+    await tools.report_task.execute({
+      taskId: task.taskId,
+      outcome: "completed",
+      summary: "Implemented the change; 3 tests pass.",
+      filesModified: ["src/feature.ts"],
+      tests: [{ name: "feature test", result: "passed" }],
+      references: ["TASK-123456"],
+    }, { sessionID: "child-1" })
+    expect(syntheticMessages).toHaveLength(1)
+    expect(syntheticMessages[0].text).not.toContain("Implemented the change")
+    expect(syntheticMessages[0].text).not.toContain("review_task")
   })
 
   test("records and notifies an initial assignment block", async () => {
     await activate({ roster: [{ name: "Dev", agent: "developer" }], domains: [] })
-    const created = JSON.parse((await tools.assign_task.execute({
+    const task = await createTaskRecord("Implement the requested change")
+    await tools.assign_task.execute({
       agent: "Dev",
-      task: "Implement the requested change",
-    }, { sessionID: "main" })).content)
+      taskId: task.taskId,
+    }, { sessionID: "main" })
 
     await tools.acknowledge_task.execute({
-      assignmentId: created.assignmentId,
+      taskId: task.taskId,
       status: "blocked",
       summary: "Missing required input",
     }, { sessionID: "child-1" })
     expect((storage.get(teamKey()) as any).teamMembers[1].assignment)
       .toMatchObject({ status: "blocked", summary: "Missing required input" })
-    expect(prompts.get("main")).toContain("is blocked")
+    expect(prompts.get("main")).toContain(`Orchestra task ${task.taskId} is blocked`)
     expect(prompts.get("main")).toContain("Missing required input")
   })
 
-  test("rolls back a pending assignment if its prompt cannot be submitted", async () => {
+  test("keeps a pending attempt when dispatch cannot be confirmed", async () => {
     await activate({ roster: [{ name: "Dev", agent: "developer" }], domains: [] })
+    const task = await createTaskRecord("Do not start if dispatch fails")
     failPrompt = true
-    await expect(tools.assign_task.execute({
+    const result = JSON.parse((await tools.assign_task.execute({
       agent: "Dev",
-      task: "Do not start if dispatch fails",
-    }, { sessionID: "main" })).rejects.toThrow("prompt failed")
-    expect((storage.get(teamKey()) as any).teamMembers[1].assignment).toBeUndefined()
+      taskId: task.taskId,
+    }, { sessionID: "main" })).content)
+    expect(result).toMatchObject({
+      status: "pending_ack",
+      dispatchError: "prompt_failed",
+    })
+    expect((storage.get(teamKey()) as any).teamMembers[1].assignment)
+      .toMatchObject({ status: "pending_ack", taskId: task.taskId })
   })
 
   test("enforces assignment authority, busy state, and fixed roster", async () => {
@@ -1109,25 +1374,30 @@ describe("Orchestra team setup smoke tests", () => {
       domains,
     })
     sessions.set("child-2", { ...sessions.get("child-2"), time: { busy: 20 } })
+    const busyTask = await createTaskRecord("Do not queue while busy")
     await expect(tools.assign_task.execute({
       agent: "Dev",
-      task: "Do not queue while busy",
+      taskId: busyTask.taskId,
     }, { sessionID: "main" })).rejects.toThrow("already working")
-    expect((storage.get(teamKey()) as any).teamMembers[1].assignment).toBeUndefined()
+    expect((storage.get(teamKey()) as any).teamMembers
+      .find((member: any) => member.name === "Dev").assignment).toBeUndefined()
     sessions.set("child-2", { id: "child-2", parentID: "child-1", title: "Dev", directory })
+    const firstTask = await createTaskRecord("First task")
     const first = await tools.assign_task.execute({
       agent: "Dev",
-      task: "First task",
+      taskId: firstTask.taskId,
     }, { sessionID: "main" })
     expect(JSON.parse(first.content).status).toBe("pending_ack")
+    const overlappingTask = await createTaskRecord("Overlapping task")
     await expect(tools.assign_task.execute({
       agent: "Dev",
-      task: "Overlapping task",
-    }, { sessionID: "main" })).rejects.toThrow("already has an active assignment")
+      taskId: overlappingTask.taskId,
+    }, { sessionID: "main" })).rejects.toThrow("another active assignment")
+    const unauthorizedTask = await createTaskRecord("Unauthorized task", "main", "Dev")
     await expect(tools.assign_task.execute({
       agent: "Review",
-      task: "Unauthorized task",
-    }, { sessionID: "child-1" })).rejects.toThrow("not authorized")
+      taskId: unauthorizedTask.taskId,
+    }, { sessionID: "child-1" })).rejects.toThrow("unauthorized")
     await expect(tools.create_agent.execute({
       name: "Extra",
       prompt: "Do more work",
@@ -1144,9 +1414,10 @@ describe("Orchestra team setup smoke tests", () => {
       ],
       domains,
     })
+    const task = await createTaskRecord("Domain work", "main", "Dev")
     const result = await tools.assign_task.execute({
       agent: "Dev",
-      task: "Domain work",
+      taskId: task.taskId,
     }, { sessionID: "child-1" })
     expect(JSON.parse(result.content)).toMatchObject({ status: "pending_ack" })
   })
@@ -1303,7 +1574,7 @@ describe("Orchestra team setup smoke tests", () => {
     await activate({ roster: [], domains: [] })
     failStorageRemove = true
     await expect(complete()).rejects.toThrow("storage remove failed")
-    expect(sessions.get("main").agent).toBe("build")
+    expect(sessions.get("main").agent).toBe(lead)
     expect(storage.has(teamKey())).toBe(true)
 
     failStorageRemove = false

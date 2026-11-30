@@ -7,6 +7,7 @@ export type AuditEvent = {
   rootSessionID: string
   requestId?: string
   teamRunId?: string
+  permissionRequestId?: string
 }
 
 export function parseAuditEvents(body: string): AuditEvent[] {
@@ -39,7 +40,10 @@ export function parseAuditEvents(body: string): AuditEvent[] {
       typeof event.sessionID !== "string" ||
       typeof event.rootSessionID !== "string" ||
       (event.requestId !== undefined && typeof event.requestId !== "string") ||
-      (event.teamRunId !== undefined && typeof event.teamRunId !== "string")) {
+      (event.teamRunId !== undefined && typeof event.teamRunId !== "string") ||
+      (event.permissionRequestId !== undefined &&
+        (typeof event.permissionRequestId !== "string" ||
+          event.permissionRequestId.length > 256))) {
       throw new Error("Invalid audit response from the Orchestra service.")
     }
   }

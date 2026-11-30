@@ -1,8 +1,15 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import { createServer } from "node:http"
 import { readFile } from "node:fs/promises"
-import { homedir, platform } from "node:os"
 import { join } from "node:path"
+import { BUILD_INFO } from "../src/build-info"
+import {
+  ensurePrivateDirectory,
+  resolveOrchestraDataDirectory,
+} from "../src/data-directory"
+import {
+  allowedPath, readBoundedBody, ResponseTooLargeError,
+} from "./policy"
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT)
 const serviceToken = process.env.OPENCHAMBER_SERVICE_TOKEN
@@ -10,25 +17,29 @@ if (!Number.isInteger(port) || !serviceToken) {
   throw new Error("Missing OpenChamber service credentials")
 }
 
-function orchestraDataDirectory() {
-  if (process.env.ORCHESTRA_DATA_DIRECTORY) {
-    return process.env.ORCHESTRA_DATA_DIRECTORY
-  }
-  if (platform() === "darwin") return join(homedir(), "Library", "Application Support", "Orchestra")
-  if (platform() === "win32") {
-    return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "Orchestra")
-  }
-  return join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "orchestra")
-}
-
-const discoveryPath = join(orchestraDataDirectory(), "activation-service.json")
+const dataDirectory = await ensurePrivateDirectory(
+  resolveOrchestraDataDirectory(BUILD_INFO.dataDirectoryName),
+)
+const discoveryPath = join(dataDirectory, "activation-service.json")
 // Hash both sides so the comparison is constant-time and length-independent.
 function constantTimeEqual(actual: string | null | undefined, expected: string) {
   const left = createHash("sha256").update(actual ?? "").digest()
   const right = createHash("sha256").update(expected).digest()
   return timingSafeEqual(left, right)
 }
-const server = createServer(async (request, response) => {
+const server = createServer({
+  headersTimeout: 4_000,
+  requestTimeout: 5_000,
+  timeout: 5_000,
+  connectionsCheckingInterval: 1_000,
+}, async (request, response) => {
+  const contentLength = Number(request.headers["content-length"] ?? 0)
+  if (request.headers["transfer-encoding"] || contentLength > 0) {
+    response.shouldKeepAlive = false
+    response.writeHead(400, { connection: "close" }).end()
+    request.resume()
+    return
+  }
   if (!constantTimeEqual(request.headers.authorization, `Bearer ${serviceToken}`)) {
     response.writeHead(401).end()
     return
@@ -38,18 +49,7 @@ const server = createServer(async (request, response) => {
       .end('{"ready":true}')
     return
   }
-  const url = request.url ?? ""
-  const activationMatch = request.method === "GET" &&
-    request.url?.match(/^\/v1\/activations\/([0-9a-f-]{36})$/i)
-  const sessionMatch = request.method === "GET" &&
-    request.url?.match(/^\/v1\/sessions\/([^/]+)\/team$/)
-  const auditMatch = request.method === "GET" &&
-    request.url?.match(/^\/v1\/sessions\/([^/]+)\/audit$/)
-  const path = activationMatch
-    ? `/v1/activations/${activationMatch[1]}`
-    : sessionMatch || auditMatch
-      ? url
-      : undefined
+  const path = allowedPath(request.method, request.url)
   if (!path) {
     response.writeHead(404).end()
     return
@@ -74,17 +74,39 @@ const server = createServer(async (request, response) => {
         headers: {
           authorization: `Bearer ${discovery.token}`,
         },
-        signal: AbortSignal.timeout(2500),
+        // The timeout aborts the relay fetch itself; the plugin route has its
+        // own shorter deadline so a hung host call cannot hold the socket.
+        signal: AbortSignal.timeout(2000),
       },
     )
+    if (upstream.status >= 500) {
+      await upstream.body?.cancel().catch(() => {})
+      response.writeHead(502, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      }).end('{"error":"upstream_error"}')
+      return
+    }
+    let body: string
+    try {
+      body = await readBoundedBody(upstream)
+    } catch (error) {
+      if (!(error instanceof ResponseTooLargeError)) throw error
+      response.writeHead(502, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      }).end('{"error":"upstream_too_large"}')
+      return
+    }
     response.writeHead(upstream.status, {
       "content-type": "application/json",
       "cache-control": "no-store",
-    }).end(await upstream.text())
+    }).end(body)
   } catch {
     response.writeHead(503, { "content-type": "application/json" })
       .end('{"error":"service_unavailable"}')
   }
 })
+server.on("timeout", (socket) => socket.destroy())
 
 server.listen(port, "127.0.0.1")
