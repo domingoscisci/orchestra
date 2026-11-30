@@ -173,5 +173,10 @@ try {
   assert.throws(() => store.get("run-1"), /closed/)
 } finally {
   store.close()
-  await rm(directory, { recursive: true, force: true })
+  await rm(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  })
 }

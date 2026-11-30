@@ -141,7 +141,9 @@ try {
 
   const migration = await migrateSyntheticTeamEntries(scannedEntries, stagePath, backupPath)
   assert.equal(JSON.stringify([...kvValues]), sourceBefore)
-  assert.equal((await stat(backupPath)).mode & 0o777, 0o600)
+  if (process.platform !== "win32") {
+    assert.equal((await stat(backupPath)).mode & 0o777, 0o600)
+  }
   const backup = JSON.parse(await readFile(backupPath, "utf8"))
   assert.equal(backup.entries.length, 5)
   assert.deepEqual(backup.entries[0].value, sourceEntries[0].value)
