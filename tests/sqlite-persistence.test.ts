@@ -9,7 +9,9 @@ describe("SQLite TeamRun persistence primitive", () => {
       "--experimental-strip-types",
       fileURLToPath(new URL("./sqlite-persistence-node.mjs", import.meta.url)),
     ], { encoding: "utf8" })
-    expect(result.status).toBe(0)
+    if (result.status !== 0) {
+      throw new Error(`${result.stdout}\n${result.stderr}`)
+    }
     expect(result.stderr).not.toContain("Error")
   })
 
