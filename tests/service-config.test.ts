@@ -2,12 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createServer as createHttpServer, type Server } from "node:http"
 import { connect, createServer as createNetServer } from "node:net"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url))
-const root = await realpath(await mkdtemp(join(tmpdir(), "orchestra-service-config-")))
+const root = await realpath(await mkdtemp(join(homedir(), "orchestra-service-config-")))
 const dataDirectory = join(root, "data")
 // On every platform the service's fallback directory resolves inside this
 // fake home, so a pre-fix build cannot find the discovery file by accident.

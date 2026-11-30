@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFile, mkdtemp, realpath, rm, stat, access } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -61,7 +61,7 @@ if (process.argv[2] === "--crash-after-batch-commit") {
   while (true) {}
 }
 
-const root = await realpath(await mkdtemp(join(tmpdir(), "orchestra-migrate-")))
+const root = await realpath(await mkdtemp(join(homedir(), "orchestra-migrate-")))
 const stagePath = join(root, "staging.sqlite")
 const backupPath = join(root, "team-runs.backup.json")
 function syntheticEntry(rootSessionID, teamRunID) {

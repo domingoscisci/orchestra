@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import {
   teamStorageKey,
@@ -12,7 +12,7 @@ import { createTeamRunTestStore } from "./team-run-test-store"
 
 const rootSession = "session-main"
 const dataDirectory = await realpath(
-  await mkdtemp(join(tmpdir(), "orchestra-board-bridge-")),
+  await mkdtemp(join(homedir(), "orchestra-board-bridge-")),
 )
 const auditKey = `orchestra:audit:v1:${rootSession}`
 

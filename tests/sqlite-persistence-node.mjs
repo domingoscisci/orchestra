@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { lstat, mkdtemp, realpath, rm } from "node:fs/promises"
 import { execFile, spawn, spawnSync } from "node:child_process"
-import { tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { DatabaseSync } from "node:sqlite"
@@ -43,7 +43,7 @@ if (process.argv[2] === "--crash") {
   process.exit(7)
 }
 
-const directory = await realpath(await mkdtemp(join(tmpdir(), "orchestra-sqlite-node-")))
+const directory = await realpath(await mkdtemp(join(homedir(), "orchestra-sqlite-node-")))
 const path = join(directory, "runs.sqlite")
 const store = await openTeamRunStore(path)
 const document = (note = "") => ({

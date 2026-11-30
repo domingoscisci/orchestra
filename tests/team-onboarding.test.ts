@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonicalApprovalPayload } from "../src/core"
 import { createTeamRunTestStore } from "./team-run-test-store"
@@ -18,7 +18,7 @@ const lead = "lead"
 const roster = [{ name: "Dev", agent: "developer" }, { name: "Review", agent: "developer" }]
 const domains = [{ name: "Quality", lead: "Review", members: ["Dev", "Review"] }]
 const serviceDataDirectory = await realpath(
-  await mkdtemp(join(tmpdir(), "orchestra-service-test-")),
+  await mkdtemp(join(homedir(), "orchestra-service-test-")),
 )
 process.env.ORCHESTRA_DATA_DIRECTORY = serviceDataDirectory
 

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { mkdtemp, realpath, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createTeamRunTestStore } from "./team-run-test-store"
 
@@ -25,7 +25,7 @@ const domains = [{
   members: ["Dev", "Review", "Reviewer"],
 }]
 const serviceDataDirectory = await realpath(
-  await mkdtemp(join(tmpdir(), "orchestra-tools-test-")),
+  await mkdtemp(join(homedir(), "orchestra-tools-test-")),
 )
 process.env.ORCHESTRA_DATA_DIRECTORY = serviceDataDirectory
 

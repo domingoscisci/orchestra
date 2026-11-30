@@ -3,7 +3,7 @@ import { execFile as execFileCallback } from "node:child_process"
 import {
   chmod, lstat, mkdtemp, realpath, rm, symlink, writeFile,
 } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import {
@@ -38,7 +38,7 @@ async function expectWindowsAcl(path: string, directory: boolean) {
   })
 }
 async function temporaryRoot() {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "orchestra-path-test-")))
+  const root = await realpath(await mkdtemp(join(homedir(), "orchestra-path-test-")))
   roots.push(root)
   return root
 }
