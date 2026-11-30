@@ -98,7 +98,9 @@ try {
     })
   })
   const journal = await lstat(`${path}-journal`)
-  assert.equal(journal.mode & 0o777, 0o600)
+  if (process.platform !== "win32") {
+    assert.equal(journal.mode & 0o777, 0o600)
+  }
   const retried = store.mutate(
     "run-1",
     (current) => ({ ...current, note: "retried" }),
