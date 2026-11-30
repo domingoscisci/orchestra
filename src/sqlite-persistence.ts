@@ -115,8 +115,8 @@ export async function openTeamRunStore(
     const version = db.prepare("SELECT sqlite_version() AS version").get() as
       { version?: string } | undefined
     if (!version?.version) throw new Error("SQLite version unavailable")
-    db.exec("PRAGMA journal_mode = DELETE")
-    db.exec("PRAGMA busy_timeout = 600; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
+    db.exec("PRAGMA busy_timeout = 600; PRAGMA journal_mode = DELETE")
+    db.exec("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
     const journalMode = db.prepare("PRAGMA journal_mode").get() as
       { journal_mode?: string } | undefined
     const busyTimeout = db.prepare("PRAGMA busy_timeout").get() as
