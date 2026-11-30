@@ -186,8 +186,6 @@ async function setAndVerifyWindowsAcl(path: string, directory: boolean, sid: str
     `$i = New-Object ${infoType}($p)`,
     `$a = New-Object ${type}`,
     "$a.SetAccessRuleProtection($true, $false)",
-    "$old = $i.GetAccessControl()",
-    "if ($old.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $s.Value) { exit 11 }",
     "$a.SetOwner($s)",
     rule,
     "[void]$a.AddAccessRule($r)",
