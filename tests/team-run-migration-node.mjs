@@ -481,11 +481,11 @@ try {
     sourceEntries,
   )
   const resumedStore = await openTeamRunStore(resumedDatabase)
-  assert.equal(
-    new DatabaseSync(resumedDatabase)
-      .prepare("SELECT COUNT(*) AS count FROM team_run").get().count,
-    5,
-  )
+  const resumedDb = new DatabaseSync(resumedDatabase)
+  assert.equal(resumedDb.prepare(
+    "SELECT COUNT(*) AS count FROM team_run",
+  ).get().count, 5)
+  resumedDb.close()
   for (const entry of sourceEntries) {
     assert.deepEqual(
       resumedStore.get(entry.key.slice("team:".length)).document,
