@@ -8,7 +8,7 @@ describe("SQLite TeamRun persistence primitive", () => {
     const result = spawnSync("node", [
       "--experimental-strip-types",
       fileURLToPath(new URL("./sqlite-persistence-node.mjs", import.meta.url)),
-    ], { encoding: "utf8" })
+    ], { encoding: "utf8", timeout: 30_000 })
     if (result.status !== 0) {
       throw new Error(`${result.stdout}\n${result.stderr}`)
     }
