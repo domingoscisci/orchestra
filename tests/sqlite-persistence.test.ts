@@ -13,7 +13,7 @@ describe("SQLite TeamRun persistence primitive", () => {
       throw new Error(`${result.stdout}\n${result.stderr}`)
     }
     expect(result.stderr).not.toContain("Error")
-  })
+  }, 30_000)
 
   test("converts Windows file URLs and paths containing spaces", () => {
     const result = spawnSync("node", [

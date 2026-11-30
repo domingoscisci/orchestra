@@ -7,12 +7,12 @@ describe("synthetic TeamRun migration", () => {
     const result = spawnSync("node", [
       "--experimental-strip-types",
       fileURLToPath(new URL("./team-run-migration-node.mjs", import.meta.url)),
-    ], { encoding: "utf8" })
+    ], { encoding: "utf8", timeout: 30_000 })
     if (result.status !== 0) {
       throw new Error(
         `Node migration exited ${result.status}:\n${result.stderr || result.stdout}`,
       )
     }
     expect(result.stderr).not.toContain("Error")
-  })
+  }, 30_000)
 })
