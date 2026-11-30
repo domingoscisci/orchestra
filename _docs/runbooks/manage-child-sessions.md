@@ -16,8 +16,38 @@ interface StorageDomain {
   get(key: string): Promise<Schema.Json | undefined>
   set(key: string, value: Schema.Json): Promise<void>
   remove(key: string): Promise<void>
+  scan(options: unknown): Promise<unknown>
 }
 ```
+
+The detailed `scan` contract was verified live on OpenCode 2.2.6 in an
+isolated host. Its observed input and output are:
+
+```ts
+interface StorageScanInput {
+  prefix: string
+  after?: string
+  limit?: number
+}
+
+interface StorageScanOutput {
+  entries: Array<{ key: string; value: Schema.Json }>
+  next?: string
+}
+```
+
+Results are ordered lexicographically by key. `after` is an exclusive key
+cursor: subsequent results begin strictly after that key. `next`, when
+present, is the cursor to supply as `after` on the next request.
+
+The isolated probe enumerated five synthetic keys, verified ordering and
+pagination, then removed the probe values. No live team data was read or
+written. This verifies the observed shape and cursor behavior for this host
+version only; it does not establish the maximum accepted `limit`, maximum
+value size, behavior under concurrent mutation, or production storage path.
+Enumeration does not make later mutations conditional or transactional.
+Migration still requires quiescing all writers and passing its separate
+release gates.
 
 The same release exposes `ctx.event.subscribe()` as an async iterable. Storage
 was tested live on OpenCode 2.2.6 with `openai/gpt-6-luna`:
@@ -258,11 +288,18 @@ the existing roster session, and returns without waiting for the agent's work.
 The prompt-submission receipt is not an acknowledgment. The assigned member
 records `started` or `blocked` with `acknowledge_task`; this updates shared team
 state without prompting the assigner. The member records the final outcome and
-summary with `report_task`, which notifies the assigner once. Use
+summary with `report_task`, which notifies the assigner once with only the task
+ID and outcome. The complete report remains in the task board and is available
+through `get_task`; notification text does not duplicate report details or
+review instructions. Use
 `inspect_agent` to verify the assignment state. A member has at most one active
 assignment; pending acknowledgments do not time out, and blocked attempts are
 not retried automatically. In an active team, `create_agent` and `delete_agent`
 are disabled to preserve the fixed roster.
+
+A live OpenChamber test confirmed the synthetic completion notice, full report
+retrieval through `get_task`, and suppression of duplicate notices on an
+identical report retry.
 
 ### Read session context
 

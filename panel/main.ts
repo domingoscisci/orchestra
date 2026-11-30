@@ -8,6 +8,19 @@ import {
 } from "./activation"
 import { parseAuditEvents, type AuditEvent } from "./audit"
 import { parseAgentFrontmatter } from "./agent-frontmatter"
+import {
+  BOARD_COLUMNS, TASK_STATUSES, activeTeamView, applyBoardFailure,
+  applyBoardResponse, boardSignature, parseBoardResponse, parseTaskDetail, pollDelay,
+  shouldApplyBoardRead, shouldPollBoard,
+  type BoardState, type BoardTask, type TaskDetail, type TaskStatus,
+} from "./board"
+import {
+  initialVisibleTaskCount, nextVisibleTaskCount, renderBoard, sortTasks,
+  TASKS_PER_BATCH, updateTaskRuntimes,
+} from "./board-view"
+import {
+  panelTabForKey, panelTabState, type PanelTab,
+} from "./tabs"
 
 type Agent = {
   id: string
@@ -46,6 +59,7 @@ type SavedTeam = {
 type TeamStore = { version: 1; teams: SavedTeam[] }
 type SessionTeamStatus = {
   active: boolean
+  legacy?: boolean
   savedTeamId?: string
   lead?: string
   roster?: Member[]
@@ -58,6 +72,7 @@ type ActivationStatus = {
   lead: string
   roster: Member[]
   domains: Domain[]
+  startedAt: number
   state: "pending" | "activated" | "failed" | "denied" | "unknown"
   error?: string
 }
@@ -73,9 +88,45 @@ let readyDirectory: string | null = null
 let readySessionId: string | null = null
 let initialized = false
 let contextGeneration = 0
+let teamRequestGeneration = 0
 let teamStore: TeamStore = { version: 1, teams: [] }
 let selectedTeamId = ""
 let activeTeamId = ""
+let sessionTeamActive = false
+let legacyTeamInSession = false
+let teamClosed = false
+let activePanelTab: PanelTab = "team"
+type BoardSnap = { status: TaskStatus; blocked: boolean }
+type PanelBoard = Omit<BoardState, "activeTeamId" | "sessionTeamActive">
+
+function emptyBoard(): PanelBoard {
+  return {
+    run: null,
+    tasks: [],
+    members: [],
+    truncated: false,
+    tasksTruncated: false,
+    boardError: null,
+    boardErrorAlert: false,
+  }
+}
+
+let board = emptyBoard()
+let boardInFlight = false
+let boardRefreshQueued = false
+let boardGeneration = 0
+let boardPolling = false
+let boardTimer: ReturnType<typeof setTimeout> | undefined
+let boardNode: HTMLElement | null = null
+let boardKey = ""
+let lastBoardReadAt: number | null = null
+let consecutiveFailures = 0
+let lastSnap: Map<string, BoardSnap> | null = null
+let visibleTaskCounts: Partial<Record<TaskStatus, number>> = {}
+let openTaskId: string | null = null
+let detail: TaskDetail | null = null
+let detailFailed = false
+let detailToken = 0
 let projectAgents: Agent[] = []
 
 function parse<T>(value: string | undefined, fallback: T): T {
@@ -122,6 +173,11 @@ function showError(message: string) {
 function drawActivationStatus() {
   const target = root.querySelector<HTMLElement>("[data-activation]")
   if (!target || !activation) return
+  const detailsOpen = target.querySelector<HTMLDetailsElement>(
+    ".activation-details",
+  )?.open ?? false
+  const memberCount = activation.roster.length
+  const domainCount = activation.domains.length
   const text = activation.state === "pending"
     ? `Activating “${activation.teamName}”…`
     : activation.state === "activated"
@@ -131,18 +187,35 @@ function drawActivationStatus() {
         : activation.state === "denied"
           ? `Activation denied for “${activation.teamName}”. The permission request was declined, so no team was created.`
           : `Status unavailable for “${activation.teamName}”. ${activation.error ?? "The service may be unauthorized or unreachable."}`
-  target.innerHTML = `<p role="status">${esc(text)}</p>
-    <details><summary>Activation details</summary>
-      <p>Lead: ${esc(activation.lead)}</p>
-      <ul>${activation.roster.map((member) =>
-        `<li>${esc(member.name)} — ${esc(member.agent)}</li>`,
-      ).join("")}</ul>
-      <ul>${activation.domains.map((domain) =>
-        `<li>${esc(domain.name)} — lead: ${esc(domain.lead)}; members: ${
-          esc(domain.members.join(", "))
-        }</li>`,
-      ).join("")}</ul>
-    </details>${
+  target.innerHTML = `<article class="activation-status" data-state="${activation.state}">
+    <div class="activation-status-line" role="status">
+      <span class="activation-status-dot" aria-hidden="true"></span>
+      <strong>${esc(text)}</strong>
+    </div>
+    <details class="activation-details"${detailsOpen ? " open" : ""}>
+      <summary><strong>Team composition</strong><span>${memberCount} members · ${domainCount} domains</span></summary>
+      <div class="activation-details-body">
+        <div class="activation-lead"><span>Team lead</span><strong>${esc(activation.lead)}</strong></div>
+        <section class="activation-group">
+          <h3>Members <span>${memberCount}</span></h3>
+          <ul class="activation-members">${activation.roster.map((member) =>
+            `<li><strong>${esc(member.name)}</strong><code>${esc(member.agent)}</code></li>`,
+          ).join("") || '<li class="activation-empty">No additional members</li>'}</ul>
+        </section>
+        <section class="activation-group">
+          <h3>Domains <span>${domainCount}</span></h3>
+          <div class="activation-domains">${activation.domains.map((domain) =>
+            `<article class="activation-domain">
+              <div class="activation-domain-heading"><strong>${esc(domain.name)}</strong><span>Lead · ${esc(domain.lead)}</span></div>
+              <div class="activation-chips">${domain.members.map((member) =>
+                `<span>${esc(member)}</span>`,
+              ).join("")}</div>
+            </article>`,
+          ).join("") || '<p class="activation-empty">No domains configured</p>'}</div>
+        </section>
+      </div>
+    </details>
+    </article>${
     activation.state === "unknown"
       ? '<button type="button" data-recheck>Check again</button>' : ""
   }`
@@ -171,16 +244,25 @@ async function readActiveTeam(
   generation: number,
 ): Promise<string> {
   if (generation !== contextGeneration) return ""
-  activeTeamId = ""
+  const requestGeneration = ++teamRequestGeneration
   try {
     const response = await host.serviceRequest({
       method: "GET",
       path: `/v1/sessions/${encodeURIComponent(sessionId)}/team`,
     })
-    if (generation !== contextGeneration) return ""
+    if (generation !== contextGeneration ||
+      requestGeneration !== teamRequestGeneration) return ""
     if (response.status !== 200) throw new Error("Could not read session team")
     const status = JSON.parse(response.body) as SessionTeamStatus
-    if (!status.active) return ""
+    if (!status.active) {
+      const previouslyActive = sessionTeamActive || !!board.run
+      activeTeamId = ""
+      sessionTeamActive = false
+      legacyTeamInSession = status.legacy === true
+      teamClosed = activeTeamView({ active: false, previouslyActive }) === "closed"
+      resetBoard()
+      return ""
+    }
 
     const matchById = status.savedTeamId
       ? teamStore.teams.find((team) => team.id === status.savedTeamId)
@@ -199,15 +281,174 @@ async function readActiveTeam(
       )
       : []
     const match = matchById ?? (matches.length === 1 ? matches[0] : undefined)
+    const nextActiveTeamId = match?.id ?? ""
+    const changed = sessionTeamActive && activeTeamId !== nextActiveTeamId
+    sessionTeamActive = true
+    legacyTeamInSession = false
+    activeTeamId = nextActiveTeamId
+    teamClosed = false
+    if (changed) resetBoard()
     if (match) {
-      activeTeamId = match.id
       return ""
     }
     return "A team is active in this session, but it does not match a saved configuration."
   } catch {
-    if (generation !== contextGeneration) return ""
+    if (generation !== contextGeneration ||
+      requestGeneration !== teamRequestGeneration) return ""
     return "The team status could not be verified. The Orchestra service is unavailable or unauthorized."
   }
+}
+
+function boardState(): BoardState {
+  return { activeTeamId, sessionTeamActive, ...board }
+}
+
+function setBoard(next: BoardState) {
+  board = {
+    run: next.run,
+    tasks: next.tasks,
+    members: next.members,
+    truncated: next.truncated,
+    tasksTruncated: next.tasksTruncated,
+    boardError: next.boardError,
+    boardErrorAlert: next.boardErrorAlert,
+  }
+}
+
+function resetBoard() {
+  boardGeneration++
+  boardRefreshQueued = boardInFlight
+  board = emptyBoard()
+  lastBoardReadAt = null
+  consecutiveFailures = 0
+  lastSnap = null
+  visibleTaskCounts = {}
+  openTaskId = null
+  detail = null
+  detailFailed = false
+  detailToken++
+  boardNode = null
+  boardKey = ""
+  drawConnectionStatus()
+}
+
+function invalidateBoardReads() {
+  boardGeneration++
+}
+
+// The board is a separate read so a board failure never clears the active-team
+// badge, which comes only from the unchanged /team contract.
+async function readBoard(generation: number, force = false) {
+  if (force) boardGeneration++
+  const sessionId = readySessionId
+  if (!sessionId || generation !== contextGeneration) return
+  if (boardInFlight) {
+    if (force) boardRefreshQueued = true
+    return
+  }
+  const requestBoardGeneration = boardGeneration
+  const requestRun = board.run
+  boardRefreshQueued = false
+  boardInFlight = true
+  let next: BoardState | undefined
+  let fresh = false
+  let retryRunSwitch = false
+  try {
+    const response = await host.serviceRequest({
+      method: "GET",
+      path: `/v1/sessions/${encodeURIComponent(sessionId)}/board`,
+    })
+    // A read started under a previous context must not touch this one.
+    if (generation !== contextGeneration ||
+      requestBoardGeneration !== boardGeneration) return
+    if (response.status !== 200) throw new Error("Could not read the board")
+    const state = boardState()
+    const parsed = parseBoardResponse(response.body)
+    const responseRun = parsed.active ? parsed.run : null
+    if (!shouldApplyBoardRead({
+      requestGeneration: requestBoardGeneration,
+      currentGeneration: boardGeneration,
+      requestRun,
+      currentRun: board.run,
+      responseRun,
+      allowRunSwitch: force || requestRun === null,
+    })) {
+      retryRunSwitch = true
+      throw new Error("The task board changed runs. Refreshing the board.")
+    }
+    const wasActive = state.sessionTeamActive || !!board.run
+    next = applyBoardResponse(state, parsed)
+    if (!parsed.active) {
+      teamClosed = wasActive
+    } else {
+      teamClosed = false
+    }
+    fresh = true
+  } catch {
+    if (generation !== contextGeneration ||
+      requestBoardGeneration !== boardGeneration) return
+    const state = boardState()
+    next = applyBoardFailure(state)
+  } finally {
+    boardInFlight = false
+    if (boardRefreshQueued || retryRunSwitch) {
+      boardRefreshQueued = false
+      void readBoard(contextGeneration, true)
+    }
+  }
+  if (!next) return
+  const runChanged = next.run !== board.run
+  activeTeamId = next.activeTeamId
+  sessionTeamActive = next.sessionTeamActive
+  setBoard(next)
+  // A new run has its own tasks: an open detail and the previous (task, status)
+  // set from the old run must not survive it.
+  if (runChanged) {
+    lastSnap = null
+    visibleTaskCounts = {}
+  }
+  if (openTaskId &&
+    (runChanged || !board.tasks.some((task) => task.id === openTaskId))) {
+    closeDetail()
+  }
+  if (fresh) {
+    lastBoardReadAt = Date.now()
+    consecutiveFailures = 0
+    announceDelta()
+  } else {
+    consecutiveFailures++
+  }
+  drawConnectionStatus()
+  drawBoard()
+}
+
+function stopBoardPolling() {
+  boardPolling = false
+  if (boardTimer !== undefined) {
+    clearTimeout(boardTimer)
+    boardTimer = undefined
+  }
+}
+
+function startBoardPolling() {
+  boardPolling = true
+  scheduleBoardPoll()
+}
+
+// setTimeout, not setInterval: the next delay depends on the failure count.
+function scheduleBoardPoll() {
+  if (!boardPolling) return
+  if (boardTimer !== undefined) clearTimeout(boardTimer)
+  boardTimer = setTimeout(async () => {
+    boardTimer = undefined
+    if (!boardPolling) return
+    if (shouldPollBoard({
+      hidden: document.hidden,
+      sessionId: readySessionId,
+      sectionPresent: !!root.querySelector("[data-assignments]"),
+    })) await readBoard(contextGeneration)
+    scheduleBoardPoll()
+  }, pollDelay(consecutiveFailures))
 }
 
 async function pollActivation(recheck = false) {
@@ -234,7 +475,12 @@ async function pollActivation(recheck = false) {
         if (receipt.state === "activated" || receipt.state === "failed") {
           activation.state = receipt.state
           activation.error = receipt.state === "failed" ? "plugin" : undefined
-          if (receipt.state === "activated") activeTeamId = activation.teamId
+          if (receipt.state === "activated") {
+            activeTeamId = activation.teamId
+            sessionTeamActive = true
+            teamClosed = false
+            await readBoard(contextGeneration, true)
+          }
           renderManager()
           drawActivationStatus()
           return
@@ -258,7 +504,9 @@ async function pollActivation(recheck = false) {
     await loadAudit()
     if (generation !== pollGeneration) return
     // A denied permission leaves no receipt; stop instead of polling for 10 min.
-    if (activation && activationDenied(auditEvents, activation.requestId)) {
+    if (activation && activationDenied(
+      auditEvents, activation.requestId, readySessionId!, activation.startedAt,
+    )) {
       activation.state = "denied"
       drawActivationStatus()
       return
@@ -284,9 +532,244 @@ async function loadAudit() {
   drawAudit()
 }
 
+function boardErrorText() {
+  if (!board.boardError) return null
+  if (lastBoardReadAt === null) {
+    return `${board.boardError} Retrying automatically.`
+  }
+  const time = new Date(lastBoardReadAt)
+    .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  return `${board.boardError} Last data from ${time}.`
+}
+
+function drawConnectionStatus() {
+  const status = root.querySelector<HTMLElement>("[data-connection-status]")
+  if (!status) return
+  const disconnected = !!board.boardError || (initialized && !readySessionId)
+  const label = disconnected
+    ? board.boardError
+      ? `Disconnected · retrying in ${pollDelay(consecutiveFailures) / 1000} s`
+      : "Not connected"
+    : lastBoardReadAt === null
+      ? "Connecting…"
+      : "Live · every 5 s"
+  status.dataset.state = disconnected
+    ? "error"
+    : lastBoardReadAt === null
+      ? "pending"
+      : "connected"
+  const text = status.querySelector<HTMLElement>("[data-connection-label]")
+  if (text) text.textContent = label
+}
+
+// Everything the board markup depends on. Comparing it is what keeps focus,
+// selection and the copied state across the five-second refresh.
+function boardKeyOf() {
+  const signature = board.run
+    ? boardSignature({
+      active: true,
+      run: board.run,
+      tasks: board.tasks,
+      members: board.members,
+      truncated: board.truncated,
+      tasksTruncated: board.tasksTruncated,
+    })
+    : "inactive"
+  return [
+    signature,
+    openTaskId ?? "",
+    detail?.id ?? "",
+    detailFailed ? 1 : 0,
+    teamClosed ? 1 : 0,
+    board.boardError ?? "",
+    board.boardErrorAlert ? 1 : 0,
+    lastBoardReadAt === null ? 1 : 0,
+  ].join("#")
+}
+
+function drawBoard() {
+  const target = root.querySelector<HTMLElement>("[data-assignments]")
+  if (!target) return
+  if (!sessionTeamActive && !activeTeamId && !teamClosed) {
+    // /team owns that message; the board stays out of the way until it exists.
+    if (boardNode === target && !boardKey) return
+    target.innerHTML = ""
+    boardNode = target
+    boardKey = ""
+    return
+  }
+  if (target === boardNode && boardKeyOf() === boardKey) return
+  target.innerHTML = renderBoard({
+    state: { ...boardState(), boardError: boardErrorText() },
+    openTaskId,
+    detail,
+    detailFailed,
+      loading: lastBoardReadAt === null && !board.boardError,
+      now: lastBoardReadAt ?? Date.now(),
+      visibleTaskCounts,
+    })
+  updateTaskRuntimes(target, lastBoardReadAt ?? Date.now())
+  // The alert is announced by that write and only once.
+  board.boardErrorAlert = false
+  boardNode = target
+  boardKey = boardKeyOf()
+}
+
+function announce(message: string) {
+  const status = root.querySelector<HTMLElement>("[data-board-status]")
+  if (status) status.textContent = message
+}
+
+function columnLabel(status: TaskStatus) {
+  return BOARD_COLUMNS.find((column) => column.status === status)?.label ??
+    "Cancelled"
+}
+
+// Only the (task, status) set is announced: no titles, no focus moves, and
+// nothing at all when a poll returns the same board.
+function announceDelta() {
+  const current = new Map<string, BoardSnap>(board.tasks.map((task) =>
+    [task.id, { status: task.status, blocked: task.blocked }],
+  ))
+  const previous = lastSnap
+  lastSnap = current
+  if (!previous || !previous.size) return
+  if (activePanelTab !== "tasks") return
+  const moved = new Map<string, number>()
+  let blocked = 0
+  for (const [id, task] of current) {
+    const was = previous.get(id)
+    if (!was) continue
+    if (was.status !== task.status) {
+      const label = columnLabel(task.status)
+      moved.set(label, (moved.get(label) ?? 0) + 1)
+    }
+    if (task.blocked && !was.blocked) blocked++
+  }
+  const parts = Array.from(moved, ([label, count]) =>
+    `${count} ${count === 1 ? "task" : "tasks"} moved to ${label}.`)
+  if (blocked) parts.push(`${blocked} blocked.`)
+  if (parts.length) announce(parts.join(" "))
+}
+
+async function copyTaskId(taskId: string) {
+  if (!taskId) return
+  try {
+    await host.writeClipboard(taskId)
+    announce("Task ID copied")
+  } catch {
+    announce("Copy failed")
+  }
+}
+
+function taskButton(taskId: string) {
+  return root.querySelector<HTMLElement>(
+    `.task-open[data-open="${CSS.escape(taskId)}"]`,
+  )
+}
+
+function closeDetail(restoreFocus = false) {
+  const taskId = openTaskId
+  openTaskId = null
+  detail = null
+  detailFailed = false
+  detailToken++
+  drawBoard()
+  if (restoreFocus && taskId) taskButton(taskId)?.focus()
+}
+
+async function openTask(taskId: string) {
+  if (!taskId) return
+  const generation = contextGeneration
+  const token = ++detailToken
+  openTaskId = taskId
+  detail = null
+  detailFailed = false
+  drawBoard()
+  taskButton(taskId)?.focus()
+  const sessionId = readySessionId
+  try {
+    if (!sessionId) throw new Error("No session")
+    const response = await host.serviceRequest({
+      method: "GET",
+      path: `/v1/sessions/${encodeURIComponent(sessionId)}` +
+        `/tasks/${encodeURIComponent(taskId)}`,
+    })
+    // A newer open, a closed detail or a new context drops this read: the
+    // service request carries no abort signal, so the token is the abort.
+    if (token !== detailToken || generation !== contextGeneration) return
+    if (response.status !== 200) throw new Error("Could not read the task")
+    detail = parseTaskDetail(response.body)
+    detailFailed = false
+  } catch {
+    if (token !== detailToken || generation !== contextGeneration) return
+    detail = null
+    detailFailed = true
+  }
+  drawBoard()
+}
+
+// One delegated handler survives every board redraw, so a poll never has to
+// rebind listeners and no control moves focus on its own.
+root.addEventListener("click", (event) => {
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  const taskCountControl = target.closest<HTMLButtonElement>(
+    "[data-show-more], [data-hide-tasks]",
+  )
+  if (taskCountControl) {
+    const hide = taskCountControl.dataset.hideTasks !== undefined
+    const status = (
+      taskCountControl.dataset.showMore ??
+      taskCountControl.dataset.hideTasks
+    ) as TaskStatus
+    if (!TASK_STATUSES.includes(status)) return
+    const ordered = sortTasks(
+      board.tasks.filter((task) => task.status === status),
+    )
+    const previous = visibleTaskCounts[status] ?? TASKS_PER_BATCH
+    const visible = hide
+      ? initialVisibleTaskCount(ordered.length)
+      : nextVisibleTaskCount(previous, ordered.length)
+    if (visible === previous) return
+    visibleTaskCounts = { ...visibleTaskCounts, [status]: visible }
+    boardKey = ""
+    drawBoard()
+    const nextMore = root.querySelector<HTMLButtonElement>(
+      `[data-show-more="${status}"]`,
+    )
+    if (nextMore) nextMore.focus()
+    else if (status === "cancelled") {
+      root.querySelector<HTMLElement>("#column-cancelled")?.focus()
+    } else taskButton(ordered[visible - 1]?.id ?? "")?.focus()
+    return
+  }
+  const copy = target.closest<HTMLElement>("[data-copy]")
+  if (copy) {
+    void copyTaskId(copy.dataset.copy ?? "")
+    return
+  }
+  const taskId = target.closest<HTMLElement>("[data-open]")?.dataset.open
+  if (!taskId) return
+  // The same control opens and closes, so closing restores its own focus.
+  if (taskId === openTaskId) closeDetail(true)
+  else void openTask(taskId)
+})
+
+root.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !openTaskId) return
+  event.preventDefault()
+  closeDetail(true)
+})
+
 function drawAudit() {
   const target = root.querySelector<HTMLElement>("[data-audit]")
   if (!target) return
+  const openOperations = new Set(
+    [...target.querySelectorAll<HTMLDetailsElement>("details[data-audit-key]")]
+      .filter((item) => item.open)
+      .map((item) => item.dataset.auditKey!),
+  )
   const labels = {
     activate_team: "Activate team",
     complete_team: "Close team",
@@ -297,24 +780,52 @@ function drawAudit() {
     : ""
   const events = auditEvents.length
     ? auditEvents.map((event) => `
-      <article class="card">
-        <div class="team-top">
+      <details class="audit-operation" data-audit-key="${esc(JSON.stringify([event.at, event.operation, event.resources]))}"${openOperations.has(JSON.stringify([event.at, event.operation, event.resources])) ? " open" : ""}>
+        <summary>
           <strong>${labels[event.operation]}</strong>
-          <span class="badge">Permission ${event.decision === "allowed" ? "allowed" : "denied"}</span>
-        </div>
-        <p class="muted">${esc(new Date(event.at).toLocaleString())}</p>
-        <ul>${event.resources.map((resource) => `<li>${esc(resource)}</li>`).join("")}</ul>
-      </article>`).join("")
+          <span class="badge" data-decision="${event.decision}">Permission ${event.decision === "allowed" ? "allowed" : "denied"}</span>
+        </summary>
+        <dl>
+          <div><dt>Time</dt><dd>${esc(new Date(event.at).toLocaleString())}</dd></div>
+          <div><dt>Resources</dt><dd><ul>${event.resources.map((resource) => `<li>${esc(resource)}</li>`).join("")}</ul></dd></div>
+        </dl>
+      </details>`).join("")
     : '<p class="muted">No sensitive operations recorded for this session.</p>'
   target.innerHTML = `<h2>Recent sensitive operations</h2>${error}${events}`
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) pollGeneration++
-  else if (activation?.state === "pending") void pollActivation()
+  if (document.hidden) {
+    pollGeneration++
+    stopBoardPolling()
+  } else {
+    // Refresh team activity first, then issue exactly one forced board read.
+    const generation = contextGeneration
+    if (readySessionId && root.querySelector("[data-refresh]")) {
+      stopBoardPolling()
+      invalidateBoardReads()
+      void (async () => {
+        await readActiveTeam(readySessionId!, generation)
+        if (generation !== contextGeneration || document.hidden) return
+        await readBoard(generation, true)
+        if (generation !== contextGeneration) return
+        drawBoard()
+        void loadAudit()
+        startBoardPolling()
+      })()
+    } else startBoardPolling()
+    if (activation?.state === "pending") void pollActivation()
+  }
 })
-window.addEventListener("pagehide", () => { pollGeneration++ })
+window.addEventListener("pagehide", () => {
+  pollGeneration++
+  stopBoardPolling()
+})
 setInterval(() => {
+  if (!document.hidden) {
+    const target = root.querySelector<HTMLElement>("[data-assignments]")
+    if (target) updateTaskRuntimes(target)
+  }
   if (!document.hidden && root.querySelector("[data-audit]")) {
     void loadAudit()
   }
@@ -442,7 +953,8 @@ function agentOptions(
   const agents = projectAgents.filter((agent) =>
     mode === "lead"
       ? agent.mode === "primary" || agent.mode === "all"
-      : agent.mode === "subagent" || agent.mode === "all",
+      : (agent.mode === "subagent" || agent.mode === "all") &&
+        agent.id !== "explore",
   )
   return `${selected && !agents.some((agent) => agent.id === selected)
     ? `<option value="${esc(selected)}" selected>${esc(selected)} (non disponibile)</option>`
@@ -463,38 +975,92 @@ function suggestedMemberNames(roster: Member[]) {
   })
 }
 
+function selectPanelTab(tab: PanelTab, focus = false) {
+  activePanelTab = tab
+  for (const candidate of ["team", "tasks"] as const) {
+    const button = root.querySelector<HTMLButtonElement>(
+      `[data-panel-tab="${candidate}"]`,
+    )
+    const panel = root.querySelector<HTMLElement>(
+      `[data-tab-panel="${candidate}"]`,
+    )
+    if (!button || !panel) continue
+    const state = panelTabState(tab, candidate)
+    button.setAttribute("aria-selected", String(state.selected))
+    button.tabIndex = state.tabIndex
+    panel.hidden = !state.selected
+    if (state.selected && focus) button.focus()
+  }
+}
+
+function bindPanelTabs() {
+  root.querySelectorAll<HTMLButtonElement>("[data-panel-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      selectPanelTab(button.dataset.panelTab as PanelTab)
+    })
+    button.addEventListener("keydown", (event) => {
+      const current = button.dataset.panelTab as PanelTab
+      const next = panelTabForKey(current, event.key)
+      if (!next) return
+      event.preventDefault()
+      selectPanelTab(next, true)
+    })
+  })
+}
+
 function renderManager(message = "") {
   const cards = teamStore.teams.map((team) => `
     <article class="card team-card${team.id === selectedTeamId ? " selected" : ""}" data-team="${esc(team.id)}">
       <div class="team-top"><strong>${esc(team.name)}</strong>${team.id === activeTeamId ? '<span class="badge">Active</span>' : ""}</div>
       <p class="muted">Lead: ${esc(team.lead.name)} · ${team.roster.length} members · ${team.domains.length} domains</p>
       <div class="actions">
-        <button class="primary" data-activate="${esc(team.id)}">Activate team</button>
+        <button class="primary" data-activate="${esc(team.id)}"${legacyTeamInSession ? " disabled" : ""}>Activate team</button>
         <button data-edit="${esc(team.id)}">Edit</button>
         <button class="danger" data-delete="${esc(team.id)}">Delete</button>
       </div>
     </article>`).join("")
   root.innerHTML = `
-    <header class="brand"><span class="brand-icon">O</span><div><h1>Orchestra</h1><small>Team management</small></div><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></header>
-    <p class="intro">${projectDirectory ? "Choose a configuration to activate in the current project." : "Open a project to manage configurations."}</p>
-    <div class="actions"><button class="primary" data-new>＋ New team</button><button data-refresh>Refresh</button></div>
-    <h2>Saved teams <span class="muted">(${teamStore.teams.length})</span></h2>
-    ${cards || '<p class="muted">No saved teams. Create one to get started.</p>'}
-    <p class="muted" role="status" data-status>${esc(message)}</p>
-    <section data-audit aria-live="polite"></section>
-    <section data-activation aria-live="polite"></section>
-    <p class="footnote">Sensitive operations use the native OpenCode permission prompt. This panel shows operation details and a local audit history; it does not approve actions.</p>`
+    <header class="brand"><span class="brand-icon">O</span><div><h1>Orchestra</h1><small>Team management</small></div><div class="brand-status"><span class="connection-status" data-state="pending" data-connection-status role="status"><span class="connection-dot" aria-hidden="true"></span><span data-connection-label>Connecting…</span></span><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></div></header>
+    <div class="panel-tabs" role="tablist" aria-label="Team workspace">
+      <button type="button" id="tab-team" role="tab" data-panel-tab="team"
+        aria-controls="panel-team" aria-selected="true" tabindex="0">Team</button>
+      <button type="button" id="tab-tasks" role="tab" data-panel-tab="tasks"
+        aria-controls="panel-tasks" aria-selected="false" tabindex="-1">Tasks</button>
+    </div>
+    <section id="panel-team" role="tabpanel" aria-labelledby="tab-team"
+      data-tab-panel="team" tabindex="0">
+      ${legacyTeamInSession ? '<p class="legacy-team-alert" role="alert"><strong>Team saved by an earlier version</strong><br>This session has an Orchestra team saved by an earlier version. Open it with that version, or start a new root session to create a team with the current version. The old team is unchanged.</p>' : ""}
+      <p class="intro">${projectDirectory ? "Choose a configuration to activate in the current project." : "Open a project to manage configurations."}</p>
+      <div class="actions"><button class="primary" data-new>＋ New team</button><button data-refresh>Refresh</button></div>
+      <h2>Saved teams <span class="muted">(${teamStore.teams.length})</span></h2>
+      ${cards || '<p class="muted">No saved teams. Create one to get started.</p>'}
+       <p class="muted" role="status" data-status>${esc(message)}</p>
+       <section data-audit aria-live="polite"></section>
+       <p class="footnote">Sensitive operations use the native OpenCode permission prompt. This panel shows operation details and a local audit history; it does not approve actions.</p>
+       <section data-activation aria-live="polite"></section>
+    </section>
+    <section id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks"
+      data-tab-panel="tasks" tabindex="0" hidden>
+      <p class="visually-hidden" role="status" data-board-status></p>
+      <section data-assignments aria-live="off"></section>
+    </section>`
+  selectPanelTab(activePanelTab)
+  bindPanelTabs()
+  drawConnectionStatus()
   drawActivationStatus()
   drawAudit()
+  drawBoard()
   root.querySelector("[data-new]")?.addEventListener("click", () => renderEditor())
   root.querySelector("[data-refresh]")?.addEventListener("click", async () => {
     const generation = contextGeneration
+    invalidateBoardReads()
     try {
       await Promise.all([readTeamStore(), readProjectAgents()])
       const message = readySessionId
         ? await readActiveTeam(readySessionId, generation)
         : ""
       if (generation !== contextGeneration) return
+      await readBoard(generation, true)
       await loadAudit()
       renderManager(message || "Configurations and roles refreshed.")
     }
@@ -531,8 +1097,9 @@ function renderManager(message = "") {
       item.disabled = true
       try {
         const requestId = createActivationRequestId()
+        const startedAt = Date.now()
         const request = buildActivationPrompt(validateActivationHandoff({
-          requestId, savedTeamId: team.id,
+          requestId, savedTeamId: team.id, teamName: team.name,
           lead: team.lead.agent, roster: team.roster, domains: team.domains,
         }))
         await host.prompt({ text: request, send: true })
@@ -543,6 +1110,7 @@ function renderManager(message = "") {
           lead: team.lead.agent,
           roster: team.roster,
           domains: team.domains,
+          startedAt,
           state: "pending",
         }
         renderManager("Request sent to chat.")
@@ -555,6 +1123,7 @@ function renderManager(message = "") {
 }
 
 function renderEditor(id?: string) {
+  activePanelTab = "team"
   const current = teamStore.teams.find((team) => team.id === id)
   const draft: SavedTeam = current ? structuredClone(current) : {
     id: "", name: "", solo: false, lead: { name: "Team Lead", agent: "" }, roster: [], domains: [],
@@ -563,7 +1132,7 @@ function renderEditor(id?: string) {
   const draw = () => {
     const stageNames = ["Team Lead", "Members", "Domains", "Review"]
     root.innerHTML = `
-      <header class="brand"><span class="brand-icon">O</span><div><h1>Orchestra</h1><small>Team management</small></div><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></header>
+      <header class="brand"><span class="brand-icon">O</span><div><h1>Orchestra</h1><small>Team management</small></div><div class="brand-status"><span class="connection-status" data-state="pending" data-connection-status role="status"><span class="connection-dot" aria-hidden="true"></span><span data-connection-label>Connecting…</span></span><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></div></header>
       <section class="editor">
       <div class="back"><button data-back>‹ Saved teams</button></div>
       <h1>${current ? "Edit team" : "Create a team"}</h1>
@@ -571,7 +1140,8 @@ function renderEditor(id?: string) {
       <nav class="wizard">${stageNames.map((name, index) => `<span class="${index === stage ? "current" : index < stage ? "done" : ""}">${index < stage ? "✓" : index + 1} ${name}</span>`).join("<i>›</i>")}</nav>
       <section data-form></section><p class="error" data-status role="status"></p>
       <div class="actions"><button data-cancel>Cancel</button>${stage > 0 ? '<button data-prev>← Back</button>' : ""}<button class="primary" data-next>${stage === 3 ? "Save team" : "Continue →"}</button></div></section>
-      <p class="step-note">Step ${stage + 1} of 4 · No sessions will start until you select “Activate team”.</p>`
+       <p class="step-note">Step ${stage + 1} of 4 · No sessions will start until you select “Activate team”.</p>`
+    drawConnectionStatus()
     root.querySelector("[data-back]")!.addEventListener("click", () => renderManager())
     root.querySelector("[data-cancel]")!.addEventListener("click", () => renderManager())
     root.querySelector("[data-prev]")?.addEventListener("click", () => {
@@ -605,7 +1175,8 @@ function renderEditor(id?: string) {
       })
     } else if (stage === 1) {
       const rosterRoles = projectAgents.filter((agent) =>
-        agent.mode === "subagent" || agent.mode === "all",
+        (agent.mode === "subagent" || agent.mode === "all") &&
+        agent.id !== "explore",
       )
       const suggested = suggestedMemberNames(draft.roster)
       form.innerHTML = `<h2>Build the roster</h2><p class="muted">Add members and assign an agent role to each one.</p><div data-members>${draft.roster.map((member, i) => `<div class="member-row"><label class="field">Name<input data-member-name="${i}" data-auto-name="${member.name === suggested[i]}" maxlength="80" value="${esc(member.name)}" placeholder="e.g. API Engineer"></label><label class="field">Role<select data-member-agent="${i}" data-previous-agent="${esc(member.agent)}"><option value="">Choose a role…</option>${agentOptions("roster", member.agent)}</select></label><button class="member-remove" data-remove="${i}" aria-label="Remove member">−</button></div>`).join("")}</div>${rosterRoles.length ? "" : '<p class="error">No eligible member agents found. Add a subagent file in .opencode/agents/ and refresh.</p>'}<button data-add${rosterRoles.length ? "" : " disabled"}>＋ Add member</button>`
@@ -1002,9 +1573,15 @@ host.onReady(async (context) => {
     sessionId === readySessionId) return
   const generation = ++contextGeneration
   if (initialized) {
+    pollGeneration++
+    stopBoardPolling()
     activeTeamId = ""
     selectedTeamId = ""
     activation = null
+    sessionTeamActive = false
+    legacyTeamInSession = false
+    teamClosed = false
+    resetBoard()
   }
   initialized = true
   readyDirectory = context.directory
@@ -1014,23 +1591,14 @@ host.onReady(async (context) => {
     await Promise.all([readTeamStore(), readProjectAgents()])
     const message = sessionId ? await readActiveTeam(sessionId, generation) : ""
     if (generation !== contextGeneration) return
+    await readBoard(generation)
+    if (generation !== contextGeneration) return
     renderManager(message)
+    startBoardPolling()
     void loadAudit()
   } catch (error) {
     if (generation !== contextGeneration) return
     renderManager(error instanceof Error ? error.message : String(error))
-  }
-})
-
-document.addEventListener("visibilitychange", async () => {
-  if (document.hidden || !readySessionId ||
-    !root.querySelector("[data-refresh]")) return
-  const generation = contextGeneration
-  const message = await readActiveTeam(readySessionId, generation)
-  if (generation === contextGeneration && !document.hidden &&
-    root.querySelector("[data-refresh]")) {
-    await loadAudit()
-    renderManager(message)
   }
 })
 

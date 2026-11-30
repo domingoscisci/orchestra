@@ -33,11 +33,27 @@ test("extension manages YAML teams and prompts the plugin to activate them", asy
   expect(panel).toContain("context.session?.id")
   expect(panel).toContain("generation !== contextGeneration")
   expect(panel).toContain("createActivationRequestId()")
-  expect(service).toContain('request.url?.match(/^\\/v1\\/activations\\/')
-  expect(service).toContain('request.url?.match(/^\\/v1\\/sessions\\/')
+  expect(service).toContain('from "./policy"')
+  expect(service).toContain("allowedPath(request.method, request.url)")
   expect(service).toContain('endpoint.hostname !== "127.0.0.1"')
   expect(panel).toContain('await walk(".opencode/agents")')
   expect(panel).toContain('agent.id.includes("/") ? agent.id : agent.name')
   expect(panel).toContain('data-lead-role')
   expect(panel).toContain('agentOptions("roster"')
+  expect(panel).toContain('agent.id !== "explore"')
+})
+
+test("distribution bundles include the current persistence, panel, and path guards", async () => {
+  const [plugin, panel, service] = await Promise.all([
+    readFile(new URL("../plugin/index.js", import.meta.url), "utf8"),
+    readFile(new URL("../panel/main.js", import.meta.url), "utf8"),
+    readFile(new URL("../service/main.js", import.meta.url), "utf8"),
+  ])
+
+  expect(plugin).toContain("team-runs.sqlite")
+  expect(plugin).toContain("filesystem root")
+  expect(plugin).toContain("earlier version")
+  expect(panel).toContain("saved by an earlier version")
+  expect(panel).toContain("task-runtime-value")
+  expect(service).toContain("filesystem root")
 })

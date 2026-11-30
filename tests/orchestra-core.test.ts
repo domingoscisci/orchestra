@@ -124,6 +124,15 @@ describe("Orchestra team roster validation", () => {
     ], [], agents)).toThrow("duplicate participant name")
   })
 
+  test("rejects Explore as a participant even when it is available", () => {
+    expect(() => validateTeamRoster("lead", [
+      { name: "Explore", agent: "explore" },
+    ], [], [
+      ...agents,
+      { id: "explore", mode: "subagent" as const, hidden: false },
+    ])).toThrow("Explore is read-only")
+  })
+
   test("rejects domain leads or members outside the roster", () => {
     expect(() => validateTeamRoster("lead", [{ name: "Dev", agent: "dev" }], [
       { name: "Build", lead: "lead", members: ["Dev"] },

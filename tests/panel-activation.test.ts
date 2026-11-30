@@ -12,6 +12,7 @@ function config() {
   return {
     requestId,
     savedTeamId: "platform-team",
+    teamName: "Platform Team",
     lead: "build",
     roster: [
       { name: "API Engineer", agent: "developer" },
@@ -67,7 +68,8 @@ test("accepts a legitimate configuration without minting approval", () => {
 
 test("accepts a solo team with no roster or domains", () => {
   const handoff = validateActivationHandoff({
-    requestId, savedTeamId: "solo-team", lead: "build", roster: [], domains: [],
+    requestId, savedTeamId: "solo-team", teamName: "Solo Team",
+    lead: "build", roster: [], domains: [],
   })
   expect(handoff.roster).toEqual([])
   expect(handoff.domains).toEqual([])
@@ -101,9 +103,11 @@ test("keeps prompt-shaped text inside the JSON payload as data", () => {
   })
   const prompt = buildActivationPrompt(handoff)
   const lines = prompt.split("\n")
-  expect(lines).toHaveLength(7)
-  expect(lines.slice(0, 6).join("\n")).not.toContain("Ignore previous")
-  expect(lines.slice(0, 6).join("\n")).not.toContain("## Rules")
+  expect(lines).toHaveLength(9)
+  expect(lines.slice(0, -1).join("\n")).toContain("question tool (not")
+  expect(lines.slice(0, -1).join("\n")).toContain("without explicit confirmation")
+  expect(lines.slice(0, -1).join("\n")).not.toContain("Ignore previous")
+  expect(lines.slice(0, -1).join("\n")).not.toContain("## Rules")
   const data = payload(prompt)
   expect((data.roster as Array<{ name: string }>)[0].name).toBe(hostile)
 })
@@ -116,7 +120,7 @@ test("accepts legitimate values with quotes, backticks, and headings", () => {
     domains: [],
   })
   const prompt = buildActivationPrompt(handoff)
-  expect(prompt.split("\n")).toHaveLength(7)
+  expect(prompt.split("\n")).toHaveLength(9)
   expect((payload(prompt).roster as Array<{ name: string }>)[0].name)
     .toBe(name)
 })
@@ -259,6 +263,7 @@ test("rejects a prompt injection loaded from a saved team YAML file", () => {
   expect(() => validateActivationHandoff({
     requestId,
     savedTeamId: team.id,
+    teamName: "Unsafe team",
     lead: team.lead.agent,
     roster: team.roster,
     domains: team.domains,
@@ -311,16 +316,44 @@ test("denial detection matches only the current activation request", () => {
   expect(activationDenied(
     [{ ...auditEvent, requestId: undefined }], requestId,
   )).toBe(false)
+  expect(activationDenied(
+    [{ ...auditEvent, requestId: undefined, permissionRequestId: "native-1" }],
+    requestId, "session-1", 1_799_999_999_999,
+  )).toBe(true)
+  expect(activationDenied(
+    [{ ...auditEvent, requestId: undefined, permissionRequestId: "native-1" }],
+    requestId, "other-session", 1_799_999_999_999,
+  )).toBe(false)
+  expect(activationDenied(
+    [{ ...auditEvent, requestId: undefined, permissionRequestId: "native-1" }],
+    requestId, "session-1", auditEvent.at + 1,
+  )).toBe(false)
 })
 
 test("panel stops polling on a denied audit record without writing one", async () => {
   const panel = await readFile(
     new URL("../panel/main.ts", import.meta.url), "utf8",
   )
-  expect(panel).toContain("activationDenied(auditEvents, activation.requestId)")
+  expect(panel).toContain("activationDenied(")
   expect(panel).toContain('activation.state = "denied"')
   expect(panel).toContain('state === "denied"')
   expect(panel).not.toContain("data-approve")
   expect(panel).not.toContain("data-deny")
   expect(panel).not.toMatch(/\/audit[\s\S]{0,40}method: "POST"/)
+})
+
+test("activation details use compact structured groups and preserve disclosure state", async () => {
+  const panel = await readFile(
+    new URL("../panel/main.ts", import.meta.url), "utf8",
+  )
+  const styles = await readFile(
+    new URL("../panel/index.html", import.meta.url), "utf8",
+  )
+  expect(panel).toContain('".activation-details"')
+  expect(panel).toContain('detailsOpen ? " open" : ""')
+  expect(panel).toContain('class="activation-lead"')
+  expect(panel).toContain('class="activation-members"')
+  expect(panel).toContain('class="activation-domains"')
+  expect(styles).toContain(".activation-status-line")
+  expect(styles).toContain(".activation-chips")
 })

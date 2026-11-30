@@ -19,8 +19,9 @@ Short form of Team Run. Use Team Run when the distinction from other kinds of
 runs matters.
 
 **Board**:
-The work-planning view for one Team Run, comprising its tasks, workstreams, and
-task dependencies.
+The work-planning view for one Team Run, comprising its tasks, task
+dependencies, executions, and task lifecycle events. It is an optional part of
+the run document, not a separate record or storage key.
 
 **Agent**:
 An entity entrusted with work for the team. Each agent has exactly one role.
@@ -62,37 +63,87 @@ define the fixed team hierarchy.
 **Task**:
 The smallest unit of work, defined by an objective and a verifiable expected
 result, independently of who performs it. Its ID is the identifier agents use
-and is reused by all schema references. The same task can have multiple
-independent executions.
+and is reused by all schema references. The server generates it as `TASK-` plus
+six lowercase hexadecimal characters; it is immutable within the run and an
+agent never supplies it. The same task can have multiple independent
+executions.
+
+**Task Assignee**:
+The team member assigned to perform the task's next execution. A task may be
+unassigned between executions. The assignee is distinct from the person
+authorized to manage the task or approve its result.
+
+**Task Manager**:
+The Team Lead or an authorized Domain Lead who manages a task within their
+scope, including assigning or changing its assignee. Managing a task does not
+make that agent its assignee; task management need not always pass through the
+Team Lead.
 
 **Task Execution**:
-An agent's attempt to complete a task, with its own status and result. An agent
-and a task can each have only one active execution at a time.
+An agent's attempt to complete a task, with its own status and result. Statuses
+are `pending_ack`, `started`, `concluded`, and `interrupted`; the attempt is
+created `pending_ack` at dispatch and becomes `started` on acknowledgment. Its
+`EXEC-` identifier is separate from the task ID and from the assignment UUID.
+An agent and a task can each have only one active execution at a time.
 
 **Task Status**:
-The board state of a task: `todo`, `doing`, `review`, or `done`. `review` means
-the agent has submitted its result and the Team Lead or authorized Domain Lead
-must approve it.
+The board state of a task: `todo`, `doing`, `review`, `done`, or the terminal
+`cancelled`. `review` means an execution result is awaiting a task manager's
+decision; a Reviewer may be assigned while the task remains in this status.
+`cancelled` is not a board column; cancelled tasks appear in a separate
+read-only section. A blocked badge is derived and is not a status.
 
 **Workstream**:
-A coherent group of related tasks that contributes to a partial outcome.
-Each task belongs to at most one workstream. Workstreams are distinct from
-domains and can proceed in parallel.
+Deferred to v1.1. A workstream is not persisted, not shown, and not filtered in
+the current Board.
 _Avoid_: Phase, Step
 
 **Task Dependency**:
 A blocking relationship in which one task cannot proceed until another task is
 `done` with a latest submitted execution report whose outcome is `completed`.
+Readiness is derived on every read, never stored. A cancelled prerequisite does
+not satisfy a dependency.
 
 **Execution Report**:
 An execution's free-text summary plus structured outcome, modified files, test
-results, and optional references. It is the canonical record of that attempt.
+results, and optional references. It is the canonical record of that attempt. A
+task keeps the latest three full reports; older ones become immutable stubs
+that keep the outcome, the submission time, and a content hash.
 
 **Task Report**:
 A read-time view of the most recent submitted Execution Report for a task; it
-does not replace the report's execution provenance.
+does not replace the report's execution provenance and is never stored on the
+task.
+
+**Assignment**:
+The dispatch and acknowledgment handshake for one attempt. It carries a
+transport correlation UUID, the task ID, and the execution ID. It is neither a
+task identity nor a task status, and agents never supply it. The acknowledgment
+is the only proof that the attempt was delivered and started; there is no
+delivery marker.
+
+**Legacy Assignment**:
+An assignment written before the Board existed, without a task ID. It stays
+visible in a read-only panel section until it reaches a terminal status and is
+never converted into a task.
+
+**Task Event**:
+A board provenance record for one change to a task: creation, assignment,
+acknowledgment, block, report, review acceptance or rework, reassignment,
+interruption, cancellation, or a dependency addition or removal. Task events
+are distinct from the sensitive permission audit.
+
+**Report Stub**:
+An immutable replacement for a retired full Execution Report. It keeps the
+outcome, the submission time, and the content hash, so dependency and review
+checks keep working after the full text is dropped.
+
+**Blocked Badge**:
+A derived display for a blocked acknowledgment on a `doing` task or a blocked
+report on a `review` task. It is not a Task Status and does not add a column.
 
 **Workflow**:
-The organization of a team's work through tasks, workstreams, and their
-dependencies, including which work proceeds sequentially or in parallel.
+The organization of a team's work through tasks and their dependencies,
+including which work proceeds sequentially or in parallel. Workstream grouping
+is deferred to v1.1.
 _Avoid_: Workplan

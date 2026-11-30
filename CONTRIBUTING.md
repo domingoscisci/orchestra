@@ -64,7 +64,7 @@ differs from the committed files, so another Bun release may fail the gate.
 bun run check:extension
 ```
 
-This validates the extension manifest against the built panel and service using
+This validates the production extension package in the repository root using
 the `@openchamber/sdk` version pinned in the lockfile.
 
 ## Layout
