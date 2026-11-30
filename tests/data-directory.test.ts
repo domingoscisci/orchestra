@@ -24,7 +24,7 @@ async function expectWindowsAcl(path: string, directory: boolean) {
     `$info = New-Object ${directory ? "System.IO.DirectoryInfo" : "System.IO.FileInfo"}($p)`,
     "$acl = $info.GetAccessControl()",
     "$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))",
-    "if (-not $acl.AreAccessRulesProtected -or $acl.Owner -ne $sid -or $rules.Count -ne 1) { exit 1 }",
+    "if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid -or $rules.Count -ne 1) { exit 1 }",
     "if ($rules[0].IdentityReference.Value -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl)) { exit 2 }",
     directory
       ? "if (($rules[0].InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -eq 0 -or ($rules[0].InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -eq 0) { exit 3 }"

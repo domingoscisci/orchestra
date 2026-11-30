@@ -205,14 +205,14 @@ async function setAndVerifyWindowsAcl(path, directory, sid) {
     `$a = New-Object ${type}`,
     "$a.SetAccessRuleProtection($true, $false)",
     "$old = $i.GetAccessControl()",
-    "if ($old.Owner -ne $s.Value) { exit 11 }",
+    "if ($old.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $s.Value) { exit 11 }",
     "$a.SetOwner($s)",
     rule,
     "[void]$a.AddAccessRule($r)",
     "$i.SetAccessControl($a)",
     "$v = $i.GetAccessControl()",
     "$rules = @($v.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))",
-    "if (-not $v.AreAccessRulesProtected -or $v.Owner -ne $s.Value -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $s.Value -or $rules[0].AccessControlType -ne 'Allow' -or (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl)) { exit 10 }"
+    "if (-not $v.AreAccessRulesProtected -or $v.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $s.Value -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $s.Value -or $rules[0].AccessControlType -ne 'Allow' -or (($rules[0].FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl)) { exit 10 }"
   ].join("; ");
   await execFile("powershell.exe", [
     "-NoProfile",
