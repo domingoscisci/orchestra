@@ -1020,7 +1020,7 @@ function renderManager(message = "") {
       </div>
     </article>`).join("")
   root.innerHTML = `
-    <header class="brand"><span class="brand-icon">O</span><div><h1>Orchestra</h1><small>Team management</small></div><div class="brand-status"><span class="connection-status" data-state="pending" data-connection-status role="status"><span class="connection-dot" aria-hidden="true"></span><span data-connection-label>Connecting…</span></span><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></div></header>
+    <header class="brand"><img class="brand-icon" src="./logo.svg" alt="" aria-hidden="true"><div><h1>Orchestra</h1><small>Team management</small></div><div class="brand-status"><span class="connection-status" data-state="pending" data-connection-status role="status"><span class="connection-dot" aria-hidden="true"></span><span data-connection-label>Connecting…</span></span><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></div></header>
     <div class="panel-tabs" role="tablist" aria-label="Team workspace">
       <button type="button" id="tab-team" role="tab" data-panel-tab="team"
         aria-controls="panel-team" aria-selected="true" tabindex="0">Team</button>
@@ -1132,7 +1132,7 @@ function renderEditor(id?: string) {
   const draw = () => {
     const stageNames = ["Team Lead", "Members", "Domains", "Review"]
     root.innerHTML = `
-      <header class="brand"><span class="brand-icon">O</span><div><h1>Orchestra</h1><small>Team management</small></div><div class="brand-status"><span class="connection-status" data-state="pending" data-connection-status role="status"><span class="connection-dot" aria-hidden="true"></span><span data-connection-label>Connecting…</span></span><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></div></header>
+      <header class="brand"><img class="brand-icon" src="./logo.svg" alt="" aria-hidden="true"><div><h1>Orchestra</h1><small>Team management</small></div><div class="brand-status"><span class="connection-status" data-state="pending" data-connection-status role="status"><span class="connection-dot" aria-hidden="true"></span><span data-connection-label>Connecting…</span></span><span class="project">⌂ ${esc(projectDirectory?.split(/[\\/]/).filter(Boolean).pop() ?? "No project")}</span></div></header>
       <section class="editor">
       <div class="back"><button data-back>‹ Saved teams</button></div>
       <h1>${current ? "Edit team" : "Create a team"}</h1>

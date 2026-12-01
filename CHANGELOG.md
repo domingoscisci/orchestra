@@ -7,6 +7,20 @@ through Git and ZIP archives; versions are Git tags, not npm releases.
 
 ## [Unreleased]
 
+## [0.0.2]
+
+### Added
+
+- Task board with task IDs, dependencies, execution reports, review handoffs,
+  rework, and a read-only panel for monitoring task progress.
+- SQLite persistence for new Team Runs, including their tasks and execution
+  history.
+
+### Changed
+
+- Existing v0.0.1 Team Runs remain in legacy storage and are not migrated.
+  Start a new root session to use the task board.
+
 ## [0.0.1] - 2026-11-26
 
 First release of the Orchestra OpenChamber extension.
@@ -52,5 +66,6 @@ accepted history. Where an older document describes a different installation
 path or a design that was not implemented, this release follows the behavior
 described in the README.
 
-[Unreleased]: https://github.com/domingoscisci/orchestra/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/domingoscisci/orchestra/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/domingoscisci/orchestra/releases/tag/v0.0.2
 [0.0.1]: https://github.com/domingoscisci/orchestra/releases/tag/v0.0.1
