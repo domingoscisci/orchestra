@@ -60,7 +60,9 @@ type SQLiteDatabase = {
   close(): void
 }
 
-type SQLiteModule = { DatabaseSync?: new (path: string) => SQLiteDatabase }
+type SQLiteModule = {
+  DatabaseSync?: new (path: string, options?: { timeout?: number }) => SQLiteDatabase
+}
 
 function byteLength(value: unknown) {
   return new TextEncoder().encode(JSON.stringify(value)).length
@@ -111,7 +113,7 @@ export async function openTeamRunStore(
 
   let db: SQLiteDatabase | undefined
   try {
-    db = new sqlite.DatabaseSync(databasePath)
+    db = new sqlite.DatabaseSync(databasePath, { timeout: 600 })
     const version = db.prepare("SELECT sqlite_version() AS version").get() as
       { version?: string } | undefined
     if (!version?.version) throw new Error("SQLite version unavailable")

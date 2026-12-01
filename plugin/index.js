@@ -29945,7 +29945,7 @@ async function openTeamRunStore(databasePath, options2 = {}) {
   }
   let db;
   try {
-    db = new sqlite.DatabaseSync(databasePath);
+    db = new sqlite.DatabaseSync(databasePath, { timeout: 600 });
     const version = db.prepare("SELECT sqlite_version() AS version").get();
     if (!version?.version)
       throw new Error("SQLite version unavailable");
