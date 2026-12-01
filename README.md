@@ -68,13 +68,16 @@ The **Task Board** is the centerpiece of this release. Orchestra now tracks the 
 2. Paste the following address into the **Folder, ZIP, or URL** field:
 
    ```text
-   https://github.com/domingoscisci/orchestra#v0.0.2
+   https://github.com/domingoscisci/orchestra
    ```
 
 3. Click **Add**, review the requested capabilities and choose **Allow and enable**.
 4. Open **Orchestra** from the extension rail in your project.
 
-The `#v0.0.2` suffix pins the installation to this release instead of the moving `main` branch. To install a newer tagged release, use its tag instead.
+Without a `#ref`, OpenChamber follows the repository’s default branch. It checks
+the remote `package.json` version and offers **Update** in Settings → Extensions
+when it is newer; updates are not installed automatically. Existing installs
+pinned to a release tag stay on that tag.
 
 <details>
 <summary><strong>Alternative installation methods</strong></summary>
