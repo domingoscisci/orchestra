@@ -15,8 +15,33 @@ export type SessionMessage = {
 
 export type TeamAgent = {
   id: string
+  name?: string
   mode: "primary" | "subagent" | "all"
   hidden?: boolean
+}
+
+export function resolveTeamAgent(
+  role: string,
+  available: TeamAgent[],
+  modes: TeamAgent["mode"][],
+) {
+  const normalize = (value: string) =>
+    value.trim().toLowerCase().replace(/[\s_]+/g, "-").replace(/-+/g, "-")
+  const normalizedRole = normalize(role)
+  const eligible = (agent: TeamAgent) =>
+    modes.includes(agent.mode) &&
+    agent.hidden === false
+  const exact = available.filter((agent) =>
+    eligible(agent) && (agent.id === role || agent.name === role),
+  )
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined
+  const normalized = available.filter((agent) =>
+    eligible(agent) &&
+    [agent.id, agent.name].some((value) =>
+      value !== undefined && normalize(value) === normalizedRole,
+    ),
+  )
+  return normalized.length === 1 ? normalized[0] : undefined
 }
 
 export type TeamRosterEntry = { name: string; agent: string }
@@ -434,16 +459,16 @@ export function validateTeamRoster(
     }
     names.add(name.toLowerCase())
     participantNames.add(name.toLowerCase())
-    if (member.agent === "explore") {
+    const agent = resolveTeamAgent(member.agent, available, ["subagent", "all"])
+    if (member.agent === "explore" || agent?.id === "explore" ||
+      agent?.name === "Explore") {
       throw new Error("Explore is read-only and cannot be a team participant")
     }
-    if (!available.some((agent) => agent.id === member.agent &&
-      (agent.mode === "subagent" || agent.mode === "all") && agent.hidden === false)) {
+    if (!agent) {
       throw new Error(`Participant role "${member.agent}" is no longer available`)
     }
   }
-  if (!available.some((agent) => agent.id === lead &&
-    (agent.mode === "primary" || agent.mode === "all") && agent.hidden === false)) {
+  if (!resolveTeamAgent(lead, available, ["primary", "all"])) {
     throw new Error(`Team Lead role "${lead}" is no longer available`)
   }
   const domainMembers = new Set<string>()

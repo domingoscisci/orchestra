@@ -1,6 +1,6 @@
 {
   "name": "opencode-orchestra",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "OpenCode plugin and OpenChamber extension for running multi-agent teams with a fixed roster.",
   "license": "MIT",
   "author": "Domingo Scisci",
@@ -57,6 +57,7 @@
     "@openchamber/sdk": "2.7.2"
   },
   "overrides": {
+    "cross-spawn": "7.1.0",
     "glob": "14.0.6",
     "minimatch": "11.0.9"
   },

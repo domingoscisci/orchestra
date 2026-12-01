@@ -93,10 +93,10 @@ describe("Orchestra child session lookup", () => {
 
 describe("Orchestra team roster validation", () => {
   const agents = [
-    { id: "lead", mode: "primary" as const, hidden: false },
-    { id: "dev", mode: "subagent" as const, hidden: false },
-    { id: "both", mode: "all" as const, hidden: false },
-    { id: "hidden", mode: "subagent" as const, hidden: true },
+    { id: "lead", name: "Lead", mode: "primary" as const, hidden: false },
+    { id: "dev", name: "Developer", mode: "subagent" as const, hidden: false },
+    { id: "both", name: "Both", mode: "all" as const, hidden: false },
+    { id: "hidden", name: "Hidden", mode: "subagent" as const, hidden: true },
   ]
 
   test("accepts a solo Team Lead and compatible participant roles", () => {
@@ -109,6 +109,20 @@ describe("Orchestra team roster validation", () => {
       { name: "QA", agent: "dev" },
     ], [{ name: "Quality", lead: "QA", members: ["Dev", "QA"] }], agents))
       .not.toThrow()
+    expect(() => validateTeamRoster("Lead", [
+      { name: "Dev", agent: "Developer" },
+    ], [], agents)).not.toThrow()
+    expect(() => validateTeamRoster("Lead", [
+      { name: "Dev", agent: "frontend-developer" },
+    ], [], [
+      ...agents,
+      {
+        id: "Frontend Developer",
+        name: "Frontend Developer",
+        mode: "subagent" as const,
+        hidden: false,
+      },
+    ])).not.toThrow()
   })
 
   test("rejects duplicate names, hidden roles, and incompatible leads", () => {
@@ -122,6 +136,32 @@ describe("Orchestra team roster validation", () => {
     expect(() => validateTeamRoster("lead", [
       { name: "Team Lead", agent: "dev" },
     ], [], agents)).toThrow("duplicate participant name")
+    expect(() => validateTeamRoster("lead", [
+      { name: "Dev", agent: "unknown-role" },
+    ], [], agents)).toThrow("Participant role")
+    expect(() => validateTeamRoster("unknown-role", [], [], agents))
+      .toThrow("Team Lead role")
+  })
+
+  test("rejects ambiguous normalized role matches but preserves exact matches", () => {
+    const colliding = [
+      ...agents,
+      { id: "developer", name: "Other", mode: "subagent" as const, hidden: false },
+    ]
+    expect(() => validateTeamRoster("lead", [
+      { name: "Dev", agent: "DEVELOPER" },
+    ], [], colliding)).toThrow("Participant role")
+    expect(() => validateTeamRoster("lead", [
+      { name: "Dev", agent: "dev" },
+    ], [], colliding)).not.toThrow()
+    expect(() => validateTeamRoster("LEAD", [], [], [
+      ...agents,
+      { id: "Lead", name: "Other Lead", mode: "primary" as const, hidden: false },
+    ])).toThrow("Team Lead role")
+    expect(() => validateTeamRoster("lead", [], [], [
+      ...agents,
+      { id: "Lead", name: "Other Lead", mode: "primary" as const, hidden: false },
+    ])).not.toThrow()
   })
 
   test("rejects Explore as a participant even when it is available", () => {

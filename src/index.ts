@@ -37,6 +37,7 @@ import {
   pageSessions,
   planTeamStructure,
   removeDependency,
+  resolveTeamAgent,
   reportTask,
   resolveChild,
   reviewTask,
@@ -1573,8 +1574,17 @@ export default Plugin.define({
           const descriptions = new Map(listed.data.map((agent) =>
             [agent.id, agent.description] as const,
           ))
+          const resolvedLead = resolveTeamAgent(
+            input.lead, listed.data, ["primary", "all"],
+          )!.id
+          const resolvedRoster = input.roster.map((member) => ({
+            ...member,
+            agent: resolveTeamAgent(
+              member.agent, listed.data, ["subagent", "all"],
+            )!.id,
+          }))
           return result(JSON.stringify({
-            members: planTeamStructure(input.lead, input.roster, input.domains).map((member) => ({
+            members: planTeamStructure(resolvedLead, resolvedRoster, input.domains).map((member) => ({
               ...member,
               description: descriptions.get(member.role),
             })),
@@ -1766,6 +1776,16 @@ export default Plugin.define({
             await assertNoLegacyTeamRun(storage, mainSessionID)
             const listed = await agents.list()
             validateTeamRoster(input.lead, input.roster, input.domains, listed.data)
+            const resolvedInput = {
+              ...input,
+              lead: resolveTeamAgent(input.lead, listed.data, ["primary", "all"])!.id,
+              roster: input.roster.map((member) => ({
+                ...member,
+                agent: resolveTeamAgent(
+                  member.agent, listed.data, ["subagent", "all"],
+                )!.id,
+              })),
+            }
 
             const originalAgent = current.agent
             if (!originalAgent) throw new Error("Cannot save the current main-session agent")
@@ -1785,18 +1805,18 @@ export default Plugin.define({
               }
 
               const structure = new Map(planTeamStructure(
-                input.lead,
-                input.roster,
+                resolvedInput.lead,
+                resolvedInput.roster,
                 input.domains,
               ).slice(1).map((member) => [
                 member.name.toLowerCase(), member,
               ] as const))
               const createdByName = new Map<string, SessionInfo>()
               const orderedRoster = [
-                ...input.roster.filter((member) => input.domains.some((domain) =>
+                ...resolvedInput.roster.filter((member) => input.domains.some((domain) =>
                   domain.lead.trim().toLowerCase() === member.name.trim().toLowerCase(),
                 )),
-                ...input.roster.filter((member) => !input.domains.some((domain) =>
+                ...resolvedInput.roster.filter((member) => !input.domains.some((domain) =>
                   domain.lead.trim().toLowerCase() === member.name.trim().toLowerCase(),
                 )),
               ]
@@ -1818,15 +1838,15 @@ export default Plugin.define({
                 created.push(child)
                 createdByName.set(member.name.trim().toLowerCase(), child)
               }
-              const sessionsByRoster = input.roster.map((member) =>
+              const sessionsByRoster = resolvedInput.roster.map((member) =>
                 createdByName.get(member.name.trim().toLowerCase())!,
               )
 
               const team = createTeamDocument(
                 current,
-                input.lead,
+                resolvedInput.lead,
                 originalAgent,
-                input.roster,
+                resolvedInput.roster,
                 input.domains,
                 sessionsByRoster,
                 input.savedTeamId,
@@ -1839,7 +1859,7 @@ export default Plugin.define({
               }, 0)
               stateRevision = stored.revision
 
-              for (let index = 0; index < input.roster.length; index++) {
+              for (let index = 0; index < resolvedInput.roster.length; index++) {
                 const member = team.teamMembers[index + 1]
                 const parent = team.teamMembers.find((candidate) =>
                   candidate.session.id === member.session.parentSessionId,
@@ -1885,7 +1905,11 @@ export default Plugin.define({
                     `Team roster: ${rosterData}. ` +
                     `Your direct communication contacts: ${contactData}. ` +
                     `Your domains: ${JSON.stringify(domains)}. ` +
-                    `Read TEAM.md and follow its Rules. Work only on tasks ` +
+                    `For onboarding only: read TEAM.md and follow its Rules, ` +
+                    `but do nothing else. Do not inspect or work on any goal or ` +
+                    `request from the main conversation. Do not send a response ` +
+                    `or message; end this turn with no text, then wait for an ` +
+                    `assignment. Work only on tasks ` +
                     `created with tools.${BUILD_INFO.toolNamespace}.create_task and dispatched ` +
                     `through tools.${BUILD_INFO.toolNamespace}.assign_task with a taskId; ` +
                     `acknowledge with tools.${BUILD_INFO.toolNamespace}.acknowledge_task and ` +
@@ -1901,7 +1925,10 @@ export default Plugin.define({
                 input.teamGuideMode,
               )
               switchStarted = true
-              await session.switchAgent({ sessionID: current.id, agent: input.lead })
+              await session.switchAgent({
+                sessionID: current.id,
+                agent: resolvedInput.lead,
+              })
               return { active: true, team }
             } catch (error) {
               const cleanupFailures: string[] = []
