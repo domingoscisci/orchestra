@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/readme/logo.svg" alt="Orchestra logo" width="96" />
+
 # Orchestra
 
 **Build your team. Coordinate its work. Follow every task.**
@@ -298,6 +300,10 @@ bun run check:extension
 ```
 
 Contributions and issue reports are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before contributing. For vulnerabilities, follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+## Credits
+
+- Logo by [@Signorlimone](https://github.com/Signorlimone).
 
 ## License
 
