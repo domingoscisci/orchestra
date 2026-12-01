@@ -164,8 +164,21 @@ describe("Orchestra team setup smoke tests", () => {
           mode: "subagent", hidden: false,
         },
         {
+          id: "Developer", name: "Other Developer",
+          mode: "subagent", hidden: false,
+        },
+        {
           id: "reviewer", name: "Reviewer", description: "Reviews changes.",
           mode: "subagent", hidden: false,
+        },
+        {
+          id: "Frontend Developer", name: "Frontend Developer",
+          mode: "subagent", hidden: false,
+        },
+        {
+          id: "Multi-Agent Systems Architect",
+          name: "Multi-Agent Systems Architect",
+          mode: "primary", hidden: false,
         },
       ] }),
     }
@@ -1062,6 +1075,13 @@ describe("Orchestra team setup smoke tests", () => {
     expect(prompts.get("child-2")).toContain(
       `Wait for assignments from the Team Lead or Domain Lead "Review"`,
     )
+    expect(prompts.get("child-2")).toContain(
+      `read TEAM.md and follow its Rules, but do nothing else`,
+    )
+    expect(prompts.get("child-2")).toContain(
+      `Do not send a response or message; end this turn with no text`,
+    )
+    expect(prompts.get("child-2")).not.toContain(`exactly "ready"`)
     const guide = await readFile(teamGuidePath(), "utf8")
     expect(guide).toContain("**D — Dev** — developer")
     expect(guide).not.toContain("Implements changes.")
@@ -1074,6 +1094,28 @@ describe("Orchestra team setup smoke tests", () => {
       .toContain("Assignment authority does not change the reporting hierarchy.")
     expect(events.indexOf(`create:${childIDs[1]}`)).toBeLessThan(events.indexOf(`switch:${lead}`))
     expect(sessions.get("main").agent).toBe(lead)
+  })
+
+  test("accepts legacy role slugs and activates sessions with current IDs", async () => {
+    await activate({
+      lead: "multi-agent-systems-architect",
+      roster: [{ name: "Dev", agent: "frontend-developer" }],
+      domains: [],
+    })
+
+    expect(sessions.get("main").agent).toBe("Multi-Agent Systems Architect")
+    expect(sessions.get("child-1").agent).toBe("Frontend Developer")
+  })
+
+  test("rejects ambiguous activation role before permission or session creation", async () => {
+    await expect(activate({
+      roster: [{ name: "Dev", agent: "DEVELOPER" }],
+      domains: [],
+    })).rejects.toThrow("Participant role")
+
+    expect(permissionCalls).toHaveLength(0)
+    expect([...sessions.keys()]).toEqual(["main"])
+    expect(events.filter((event) => event.startsWith("create:"))).toHaveLength(0)
   })
 
   test("creates a child session under the invoking child session", async () => {

@@ -4,7 +4,8 @@ The Orchestra panel lists the agents a team can use from your model's role
 files. This guide explains where those files live, which fields the panel reads,
 and how a file becomes eligible as a Team Lead or as a team member.
 
-Version 0.0.1 ships no example roles: write the roles your project needs.
+Orchestra ships no project-specific example roles. Built-in OpenCode agents
+are available; see [Built-in roles](#built-in-roles).
 
 ## Where role files live
 
