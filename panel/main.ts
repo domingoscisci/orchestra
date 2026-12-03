@@ -91,7 +91,8 @@ let contextGeneration = 0
 let teamRequestGeneration = 0
 let teamStore: TeamStore | null = null
 let teamStoreError = ""
-let teamStoreRead = 0
+let managerRead = 0
+let agentError = ""
 let selectedTeamId = ""
 let activeTeamId = ""
 let sessionTeamActive = false
@@ -594,7 +595,8 @@ function drawBoard() {
   if (!target) return
   const closed = teamClosed
   const boardError = boardErrorText()
-  if (!sessionTeamActive && !activeTeamId && !closed && !boardError) {
+  if ((!readySessionId || lastBoardReadAt !== null) &&
+    !sessionTeamActive && !activeTeamId && !closed && !boardError) {
     if (boardNode === target && boardKey === "no-team") return
     target.innerHTML = '<p class="muted">No active team. Tasks will appear here once a team is active and work is assigned.</p>'
     boardNode = target
@@ -856,8 +858,7 @@ function slug(value: string) {
     .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
 }
 
-async function readTeamStore() {
-  const request = ++teamStoreRead
+async function readTeamStore(request: number) {
   teamStore = null
   teamStoreError = ""
   if (!projectDirectory) {
@@ -866,7 +867,7 @@ async function readTeamStore() {
   }
   try {
     const { content } = await host.readFile(TEAM_FILE)
-    if (request !== teamStoreRead) return
+    if (request !== managerRead) return
     const parsed = parseYaml(content) as Partial<TeamStore>
     if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.teams)) {
       throw new Error("This project's .team.yml uses an unsupported format. Expected version: 1 and a teams list.")
@@ -890,7 +891,7 @@ async function readTeamStore() {
     }
     teamStore = parsed as TeamStore
   } catch (error) {
-    if (request !== teamStoreRead) return
+    if (request !== managerRead) return
     if ((error as { code?: string })?.code === "NOT_FOUND") {
       teamStore = { version: 1, teams: [] }
     } else {
@@ -906,15 +907,15 @@ async function writeTeamStore(store: TeamStore) {
   await host.writeFile(TEAM_FILE, stringifyYaml(teamStore, { lineWidth: 100 }))
 }
 
+const builtIns: Agent[] = [
+  { id: "build", name: "Build", mode: "primary", hidden: false },
+  { id: "plan", name: "Plan", mode: "primary", hidden: false },
+  { id: "general", name: "General", mode: "subagent", hidden: false },
+  { id: "explore", name: "Explore", mode: "subagent", hidden: false },
+]
+
 async function readProjectAgents() {
-  const builtIns: Agent[] = [
-    { id: "build", name: "Build", mode: "primary", hidden: false },
-    { id: "plan", name: "Plan", mode: "primary", hidden: false },
-    { id: "general", name: "General", mode: "subagent", hidden: false },
-    { id: "explore", name: "Explore", mode: "subagent", hidden: false },
-  ]
-  projectAgents = builtIns
-  if (!projectDirectory) return
+  if (!projectDirectory) return builtIns
   const files: string[] = []
   const walk = async (path: string): Promise<void> => {
     let entries: Array<{ name: string; kind: string }>
@@ -953,7 +954,29 @@ async function readProjectAgents() {
   }))
   const merged = new Map(builtIns.map((agent) => [agent.id, agent]))
   for (const agent of localAgents) merged.set(agent.id, agent)
-  projectAgents = [...merged.values()].filter((agent) => !agent.hidden)
+  return [...merged.values()].filter((agent) => !agent.hidden)
+}
+
+async function readManager(refresh: boolean) {
+  const generation = contextGeneration
+  const request = ++managerRead
+  teamRequestGeneration++
+  if (refresh) invalidateBoardReads()
+  const [, agents] = await Promise.allSettled([readTeamStore(request), readProjectAgents()])
+  if (request !== managerRead) return
+  projectAgents = agents.status === "fulfilled" ? agents.value : builtIns
+  agentError = agents.status === "rejected" ? `Couldn't load project roles: ${String(agents.reason)}` : ""
+  const message = readySessionId ? await readActiveTeam(readySessionId, generation) : ""
+  if (request !== managerRead) return
+  await readBoard(generation, refresh)
+  if (request !== managerRead) return
+  if (refresh) {
+    await loadAudit()
+    if (request !== managerRead) return
+  }
+  renderManager(message || (refresh && teamStore && !agentError ? "Configurations and roles refreshed." : ""))
+  if (!boardPolling && !document.hidden) startBoardPolling()
+  if (!refresh) void loadAudit()
 }
 
 function agentOptions(
@@ -1046,6 +1069,7 @@ function renderManager(message = "") {
       <h2>Saved teams${store ? ` <span class="muted">(${store.teams.length})</span>` : ""}</h2>
       ${teamStoreError ? `<p class="error" role="alert">${esc(teamStoreError)}</p>` :
         store ? cards || '<p class="muted">No saved teams. Create one to get started.</p>' : '<p class="muted">Loading saved teams…</p>'}
+       ${agentError ? `<p class="error" role="alert">${esc(agentError)}</p>` : ""}
        <p class="muted" role="status" data-status>${esc(message)}</p>
        <section data-audit aria-live="polite"></section>
        <p class="footnote">Sensitive operations use the native OpenCode permission prompt. This panel shows operation details and a local audit history; it does not approve actions.</p>
@@ -1063,26 +1087,7 @@ function renderManager(message = "") {
   drawAudit()
   drawBoard()
   root.querySelector("[data-new]")?.addEventListener("click", () => renderEditor())
-  root.querySelector("[data-refresh]")?.addEventListener("click", async () => {
-    const generation = contextGeneration
-    invalidateBoardReads()
-    try {
-      await readTeamStore()
-      await readProjectAgents()
-      const message = readySessionId
-        ? await readActiveTeam(readySessionId, generation)
-        : ""
-      if (generation !== contextGeneration) return
-      await readBoard(generation, true)
-      await loadAudit()
-      renderManager(message || (teamStore ? "Configurations and roles refreshed." : ""))
-    }
-    catch (error) {
-      if (generation === contextGeneration) {
-        renderManager(error instanceof Error ? error.message : String(error))
-      }
-    }
-  })
+  root.querySelector("[data-refresh]")?.addEventListener("click", () => readManager(true))
   root.querySelectorAll<HTMLElement>(".team-card").forEach((card) => {
     card.addEventListener("click", (event) => {
       if ((event.target as HTMLElement).closest("button")) return
@@ -1586,7 +1591,7 @@ host.onReady(async (context) => {
   const sessionId = context.session?.id ?? null
   if (initialized && context.directory === readyDirectory &&
     sessionId === readySessionId) return
-  const generation = ++contextGeneration
+  contextGeneration++
   if (initialized) {
     pollGeneration++
     stopBoardPolling()
@@ -1596,26 +1601,15 @@ host.onReady(async (context) => {
     sessionTeamActive = false
     legacyTeamInSession = false
     teamClosed = false
+    projectAgents = builtIns
+    agentError = ""
     resetBoard()
   }
   initialized = true
   readyDirectory = context.directory
   readySessionId = sessionId
   projectDirectory = context.directory
-  try {
-    await readTeamStore()
-    await readProjectAgents()
-    const message = sessionId ? await readActiveTeam(sessionId, generation) : ""
-    if (generation !== contextGeneration) return
-    await readBoard(generation)
-    if (generation !== contextGeneration) return
-    renderManager(message)
-    startBoardPolling()
-    void loadAudit()
-  } catch (error) {
-    if (generation !== contextGeneration) return
-    renderManager(error instanceof Error ? error.message : String(error))
-  }
+  await readManager(false)
 })
 
 host.onBlock((block) => {
