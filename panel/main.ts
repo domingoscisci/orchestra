@@ -590,24 +590,26 @@ function boardKeyOf() {
 function drawBoard() {
   const target = root.querySelector<HTMLElement>("[data-assignments]")
   if (!target) return
-  if (!sessionTeamActive && !activeTeamId && !teamClosed) {
-    // /team owns that message; the board stays out of the way until it exists.
-    if (boardNode === target && !boardKey) return
-    target.innerHTML = ""
+  const closed = teamClosed
+  const boardError = boardErrorText()
+  if (!sessionTeamActive && !activeTeamId && !closed && !boardError) {
+    if (boardNode === target && boardKey === "no-team") return
+    target.innerHTML = '<p class="muted">No active team. Tasks will appear here once a team is active and work is assigned.</p>'
     boardNode = target
-    boardKey = ""
+    boardKey = "no-team"
     return
   }
   if (target === boardNode && boardKeyOf() === boardKey) return
   target.innerHTML = renderBoard({
-    state: { ...boardState(), boardError: boardErrorText() },
+    state: { ...boardState(), boardError },
     openTaskId,
     detail,
     detailFailed,
-      loading: lastBoardReadAt === null && !board.boardError,
-      now: lastBoardReadAt ?? Date.now(),
-      visibleTaskCounts,
-    })
+    closed,
+    loading: lastBoardReadAt === null && !boardError,
+    now: lastBoardReadAt ?? Date.now(),
+    visibleTaskCounts,
+  })
   updateTaskRuntimes(target, lastBoardReadAt ?? Date.now())
   // The alert is announced by that write and only once.
   board.boardErrorAlert = false
