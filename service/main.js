@@ -66,7 +66,7 @@ var localLinuxFilesystems = new Set([
   "tmpfs",
   "overlay"
 ]);
-var powershellTimeout = 1e4;
+var powershellTimeout = 30000;
 function resolveOrchestraDataDirectory(directoryName, env = process.env, os = platform(), home = homedir()) {
   const paths = os === "win32" ? win32 : posix;
   let path;

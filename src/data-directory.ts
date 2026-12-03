@@ -19,7 +19,7 @@ const knownCloudPath = /(?:^|[\\/])(?:cloudstorage|cloud files|icloud drive|mobi
 const localLinuxFilesystems = new Set([
   "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "tmpfs", "overlay",
 ])
-const powershellTimeout = 10_000
+const powershellTimeout = 30_000
 
 export function resolveOrchestraDataDirectory(
   directoryName: string,
