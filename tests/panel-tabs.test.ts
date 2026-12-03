@@ -52,6 +52,15 @@ test("the Team and Tasks panels contain their own content exactly once", async (
   expect(tasksMarkup).not.toContain("data-audit")
 })
 
+test("Tasks caches the no-team message separately from a rendered board", async () => {
+  const panel = await readFile(new URL("../panel/main.ts", import.meta.url), "utf8")
+  const draw = panel.slice(panel.indexOf("function drawBoard()"), panel.indexOf("function announce("))
+  expect(draw).toContain("!sessionTeamActive && !activeTeamId && !closed && !boardError")
+  expect(draw).toContain('if (boardNode === target && boardKey === "no-team") return')
+  expect(draw).toContain("No active team. Tasks will appear here once a team is active and work is assigned.")
+  expect(draw).toContain('boardKey = "no-team"')
+})
+
 test("tab selection changes visibility and focus without replacing either panel", async () => {
   const panel = await readFile(new URL("../panel/main.ts", import.meta.url), "utf8")
   const start = panel.indexOf("function selectPanelTab")

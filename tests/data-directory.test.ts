@@ -15,7 +15,7 @@ import {
 const roots: string[] = []
 const execFile = promisify(execFileCallback)
 // PowerShell-backed ACL checks exceed Bun's 5-second default on hosted Windows.
-const windowsTestTimeout = 30_000
+const windowsTestTimeout = 60_000
 
 async function expectWindowsAcl(path: string, directory: boolean) {
   const script = [
