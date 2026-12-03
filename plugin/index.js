@@ -28211,8 +28211,8 @@ async function checkLocalFilesystem(path) {
   if (platform() === "win32") {
     const drive = parse3(path).root.replace(/[\\/]+$/, "");
     const script = [
-      "$v = Get-Volume -DriveLetter $env:ORCHESTRA_DRIVE -ErrorAction Stop",
-      "if ($v.DriveType -ne 'Fixed') { exit 9 }"
+      '$v = [System.IO.DriveInfo]::new("$($env:ORCHESTRA_DRIVE):\\")',
+      "if ($v.DriveType -ne [System.IO.DriveType]::Fixed) { exit 9 }"
     ].join("; ");
     await execFile("powershell.exe", [
       "-NoProfile",
