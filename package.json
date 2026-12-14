@@ -46,6 +46,28 @@
         "entry": "service/main.js",
         "runtime": "host"
       },
+      "waits": [
+        {
+          "id": "dependency-ready",
+          "title": "Task dependencies",
+          "description": "Wakes this assigned session when its task dependencies are complete.",
+          "params": {
+            "runId": {
+              "type": "string",
+              "required": true
+            },
+            "taskId": {
+              "type": "string",
+              "required": true
+            },
+            "executionId": {
+              "type": "string",
+              "required": true
+            }
+          },
+          "interval": 30000
+        }
+      ],
       "capabilities": ["files", "prompt"]
     }
   },
@@ -53,8 +75,8 @@
     "@opencode/plugin": "^2.2.6"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.2.6",
-    "@openchamber/sdk": "2.7.2"
+    "@openchamber/sdk": "2.8.0",
+    "@opencode/plugin": "2.2.6"
   },
   "overrides": {
     "cross-spawn": "7.1.0",

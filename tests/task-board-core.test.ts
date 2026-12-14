@@ -583,6 +583,24 @@ describe("dependencies", () => {
       "2026-11-27T09:04:00.000Z")
     expect(evaluateDependencies(boardOf(team), blocked.id).ready).toBe(true)
   })
+
+  test("missing prerequisite references fail closed", () => {
+    const team = validTeam()
+    const blocked = createTask(team, "lead", {
+      title: "Blocked",
+      description: "",
+    }, "2026-11-27T09:00:00.000Z")
+    const board = boardOf(team)
+    board.dependencies.push({
+      taskId: blocked.id,
+      blockedByTaskId: "TASK-missing",
+    })
+
+    expect(evaluateDependencies(board, blocked.id)).toEqual({
+      blockedBy: ["TASK-missing"],
+      ready: false,
+    })
+  })
 })
 
 describe("interrupt, cancel, and delete", () => {
