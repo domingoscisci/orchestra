@@ -1,4 +1,12 @@
+import {
+  GUEST_WAIT_ARG_STRING_MAX,
+  WAITS_CHECK_BATCH_MAX,
+  WAIT_STATE_MAX,
+} from "@openchamber/sdk"
+
 export const MAX_RESPONSE_BYTES = 1024 * 1024
+export const MAX_WAIT_REQUEST_BYTES = WAITS_CHECK_BATCH_MAX *
+  (WAIT_STATE_MAX + 3 * GUEST_WAIT_ARG_STRING_MAX + 1024)
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
 const TASK_ID = /^TASK-[0-9a-f]{6}$/
@@ -11,6 +19,12 @@ export class ResponseTooLargeError extends Error {
   }
 }
 
+export class RequestTooLargeError extends Error {
+  constructor() {
+    super("Request body exceeds the relay limit")
+  }
+}
+
 // Only exact, authenticated GET paths are forwarded. Percent-encoded,
 // traversal-shaped, query-string, trailing-slash, and nested variants do not
 // match. The plugin revalidates every segment before touching the host.
@@ -18,6 +32,9 @@ export function allowedPath(
   method: string | undefined,
   url: string | undefined,
 ): string | undefined {
+  if (method === "POST" && (url === "/waits/start" || url === "/waits/check")) {
+    return url
+  }
   if (method !== "GET" || !url) return undefined
   const activation = url.match(/^\/v1\/activations\/([^/]+)$/)
   if (activation && ACTIVATION_ID.test(activation[1])) {

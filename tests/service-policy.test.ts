@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test"
 import {
-  allowedPath, readBoundedBody, ResponseTooLargeError,
+  GUEST_WAIT_ARG_STRING_MAX,
+  WAITS_CHECK_BATCH_MAX,
+  WAIT_STATE_MAX,
+} from "@openchamber/sdk"
+import {
+  allowedPath,
+  MAX_WAIT_REQUEST_BYTES,
+  readBoundedBody,
+  ResponseTooLargeError,
 } from "../service/policy"
 
 const activation = "8a4c3f3d-61d2-4b9b-9d27-1c5c64a03c5e"
@@ -15,6 +23,26 @@ test("forwards only exact GET routes", () => {
   ]) {
     expect(allowedPath("GET", path)).toBe(path)
   }
+})
+
+test("forwards only the two exact wait POST routes", () => {
+  expect(allowedPath("POST", "/waits/start")).toBe("/waits/start")
+  expect(allowedPath("POST", "/waits/check")).toBe("/waits/check")
+  for (const path of [
+    "/waits/start/",
+    "/waits/check?x=1",
+    "/waits/other",
+  ]) {
+    expect(allowedPath("POST", path)).toBeUndefined()
+  }
+  expect(allowedPath("GET", "/waits/start")).toBeUndefined()
+})
+
+test("wait relay bound covers the maximum SDK batch and payload fields", () => {
+  expect(MAX_WAIT_REQUEST_BYTES).toBeGreaterThanOrEqual(
+    WAITS_CHECK_BATCH_MAX *
+      (WAIT_STATE_MAX + 3 * GUEST_WAIT_ARG_STRING_MAX),
+  )
 })
 
 test("rejects non-GET, encoded, traversal, and malformed routes", () => {

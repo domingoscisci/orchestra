@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createTeamRunTestStore } from "./team-run-test-store"
@@ -141,6 +141,20 @@ describe("task board tools", () => {
   const sessionOf = (name: string) =>
     state().teamMembers.find((member: any) => member.name === name).session.id
 
+  const waitRequest = async (path: string, body: unknown) => {
+    const discovery = JSON.parse(await readFile(
+      join(serviceDataDirectory, "activation-service.json"), "utf8",
+    ))
+    return fetch(`${discovery.url}${path}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${discovery.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    })
+  }
+
   const createTask = (
     title: string,
     extra: Record<string, unknown> = {},
@@ -205,6 +219,191 @@ describe("task board tools", () => {
     await expect(dispatch(second.taskId)).rejects.toThrow("active_execution")
     const peer = await createTask("Peer task")
     await expect(dispatch(peer.taskId, "Review", sessionOf("Dev"))).rejects.toThrow("unauthorized")
+  })
+
+  test("limits native PR waits to action-needed PR events before task completion", async () => {
+    const url = "https://github.com/acme/widget/pull/42"
+    const task = await createTask("Follow up on the pull request", {
+      description: `Associated PR: ${url}`,
+    })
+    await dispatch(task.taskId)
+    const prompt = prompts.get(sessionOf("Dev"))!
+
+    expect(prompt).toContain("Only if this task has an associated GitHub PR or GitLab MR")
+    expect(prompt).toContain('source "pr"')
+    expect(prompt).toContain('args { url: "<PR/MR URL>" }')
+    expect(prompt).toContain("On wake, inspect the PR/MR and continue this same execution")
+    expect(prompt).toContain("the wake does not mutate Orchestra task state")
+    expect(prompt).toContain("One wake ends the watch")
+    expect(prompt).toContain("re-register only if it is still needed")
+    expect(prompt).toContain("Do not wait merely for routine external review")
+    expect(prompt).toContain("report_task")
+    expect(prompt).toContain(url)
+  })
+
+  test("wait start rejects mismatched IDs and already-ready assignments", async () => {
+    const task = await createTask("Already-ready task")
+    await dispatch(task.taskId)
+    const assignment = state().teamMembers.find(
+      (member: any) => member.name === "Dev",
+    ).assignment
+    const args = {
+      runId: state().teamRun.id,
+      taskId: task.taskId,
+      executionId: assignment.executionId,
+    }
+    const startBody = {
+      v: 1,
+      requestId: "wait-start-boundary",
+      wait: {
+        id: "orchestra/wait-boundary",
+        type: "orchestra/dependency-ready",
+        args,
+        session: { id: sessionOf("Dev"), directory },
+      },
+    }
+
+    for (const [key, value] of [
+      ["runId", "RUN-other"],
+      ["taskId", "TASK-other"],
+      ["executionId", "EXEC-other"],
+    ]) {
+      const response = await waitRequest("/waits/start", {
+        ...startBody,
+        wait: {
+          ...startBody.wait,
+          args: { ...args, [key]: value },
+        },
+      })
+      expect(await response.json()).toMatchObject({ ok: false })
+    }
+
+    const before = JSON.stringify(state())
+    const ready = await waitRequest("/waits/start", startBody)
+    expect(await ready.json()).toMatchObject({
+      ok: false,
+      error: "Dependencies are already ready; acknowledge the assignment.",
+    })
+    expect(JSON.stringify(state())).toBe(before)
+  })
+
+  test("wait checks fail closed on mismatched state and unavailable session", async () => {
+    const prerequisite = await createTask("Prerequisite")
+    const dependent = await createTask("Dependent")
+    await call("add_dependency", {
+      taskId: dependent.taskId,
+      blockedByTaskId: prerequisite.taskId,
+    })
+    await dispatch(dependent.taskId)
+    const assignment = state().teamMembers.find(
+      (member: any) => member.name === "Dev",
+    ).assignment
+    const args = {
+      runId: state().teamRun.id,
+      taskId: dependent.taskId,
+      executionId: assignment.executionId,
+    }
+    const start = await waitRequest("/waits/start", {
+      v: 1,
+      requestId: "wait-start-state",
+      wait: {
+        id: "orchestra/wait-state",
+        type: "orchestra/dependency-ready",
+        args,
+        session: { id: sessionOf("Dev"), directory },
+      },
+    })
+    const accepted = await start.json()
+    expect(accepted.ok).toBe(true)
+    const checkBody = {
+      v: 1,
+      requestId: "wait-check-state",
+      waits: [{
+        id: "orchestra/wait-state",
+        type: "orchestra/dependency-ready",
+        args,
+        state: accepted.state,
+      }],
+    }
+    const before = JSON.stringify(state())
+
+    const mismatched = await waitRequest("/waits/check", {
+      ...checkBody,
+      waits: [{
+        ...checkBody.waits[0],
+        state: { ...accepted.state, executionId: "EXEC-other" },
+      }],
+    })
+    expect(await mismatched.json()).toMatchObject({
+      results: [{
+        id: "orchestra/wait-state",
+        fired: true,
+        summary: expect.stringContaining("Manual review is required"),
+      }],
+    })
+    expect(JSON.stringify(state())).toBe(before)
+
+    sessions.delete(sessionOf("Dev"))
+    const unavailable = await waitRequest("/waits/check", checkBody)
+    expect(await unavailable.json()).toMatchObject({
+      results: [{
+        id: "orchestra/wait-state",
+        fired: true,
+        summary: expect.stringContaining("Manual review is required"),
+      }],
+    })
+    expect(JSON.stringify(state())).toBe(before)
+  })
+
+  test("a partial prerequisite report does not release a dependency wait", async () => {
+    const prerequisite = await createTask("Partial prerequisite")
+    const dependent = await createTask("Blocked dependent")
+    await call("add_dependency", {
+      taskId: dependent.taskId,
+      blockedByTaskId: prerequisite.taskId,
+    })
+    await dispatch(dependent.taskId)
+    const assignment = state().teamMembers.find(
+      (member: any) => member.name === "Dev",
+    ).assignment
+    const args = {
+      runId: state().teamRun.id,
+      taskId: dependent.taskId,
+      executionId: assignment.executionId,
+    }
+    const startWait = await waitRequest("/waits/start", {
+      v: 1,
+      requestId: "wait-start-partial",
+      wait: {
+        id: "orchestra/wait-partial",
+        type: "orchestra/dependency-ready",
+        args,
+        session: { id: sessionOf("Dev"), directory },
+      },
+    })
+    const accepted = await startWait.json()
+    expect(accepted.ok).toBe(true)
+
+    await dispatch(prerequisite.taskId, "Review")
+    await start(prerequisite.taskId, sessionOf("Review"))
+    await report(prerequisite.taskId, "partial", sessionOf("Review"))
+
+    const check = await waitRequest("/waits/check", {
+      v: 1,
+      requestId: "wait-check-partial",
+      waits: [{
+        id: "orchestra/wait-partial",
+        type: "orchestra/dependency-ready",
+        args,
+        state: accepted.state,
+      }],
+    })
+    expect(await check.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-partial", fired: false }],
+    })
+    expect(findTask(prerequisite.taskId).status).toBe("review")
+    expect(findTask(dependent.taskId).status).toBe("doing")
+    expect(executionsOf(dependent.taskId)[0].status).toBe("pending_ack")
   })
 
   test("a Domain Lead assigns the review handoff without routing through the TL", async () => {
@@ -310,6 +509,181 @@ describe("task board tools", () => {
     expect(listedBlocked.tasks
       .find((task: { id: string }) => task.id === second.taskId).blocked)
       .toBe(true)
+  })
+
+  test("wait start authorizes only the assigned pending execution and checks canonical readiness", async () => {
+    const prerequisite = await createTask("Prerequisite")
+    const dependent = await createTask("Dependent")
+    await call("add_dependency", {
+      taskId: dependent.taskId,
+      blockedByTaskId: prerequisite.taskId,
+    })
+    await dispatch(dependent.taskId)
+    const dependencyWaitPrompt = prompts.get(sessionOf("Dev"))!
+    expect(dependencyWaitPrompt).toContain("wait.start")
+    expect(dependencyWaitPrompt).toContain('"orchestra/dependency-ready"')
+    expect(dependencyWaitPrompt).toContain(`runId: "${state().teamRun.id}"`)
+    expect(dependencyWaitPrompt).toContain(`taskId: "${dependent.taskId}"`)
+    expect(dependencyWaitPrompt).toContain("end this turn")
+    expect(dependencyWaitPrompt).toContain("before acknowledging started")
+    expect(dependencyWaitPrompt).not.toContain("concrete action")
+    expect(dependencyWaitPrompt).not.toContain("Acknowledge as blocked")
+    const executionId = state().teamMembers.find(
+      (member: any) => member.name === "Dev",
+    ).assignment.executionId
+    const args = {
+      runId: state().teamRun.id,
+      taskId: dependent.taskId,
+      executionId,
+    }
+    const startBody = {
+      v: 1,
+      requestId: "wait-start",
+      wait: {
+        id: "orchestra/wait-1",
+        type: "orchestra/dependency-ready",
+        args,
+        session: { id: sessionOf("Dev"), directory },
+      },
+    }
+
+    const denied = await waitRequest("/waits/start", {
+      ...startBody,
+      wait: { ...startBody.wait, session: { id: sessionOf("Out"), directory } },
+    })
+    expect(await denied.json()).toMatchObject({ ok: false })
+
+    const started = await waitRequest("/waits/start", startBody)
+    const accepted = await started.json()
+    expect(accepted).toMatchObject({
+      ok: true,
+      state: { runId: args.runId, taskId: args.taskId, executionId },
+      label: `Task ${dependent.taskId}`,
+    })
+    const checkBody = {
+      v: 1,
+      requestId: "wait-check",
+      waits: [{
+        id: "orchestra/wait-1",
+        type: "orchestra/dependency-ready",
+        args,
+        state: accepted.state,
+      }],
+    }
+    const blocked = await waitRequest("/waits/check", checkBody)
+    expect(await blocked.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-1", fired: false }],
+    })
+
+    await dispatch(prerequisite.taskId, "Review")
+    await start(prerequisite.taskId, sessionOf("Review"))
+    await report(prerequisite.taskId, "completed", sessionOf("Review"))
+    await call("assign_review_task", {
+      taskId: prerequisite.taskId,
+      agent: "Reviewer",
+    }, sessionOf("Review"))
+    await start(prerequisite.taskId, sessionOf("Reviewer"))
+    await report(prerequisite.taskId, "completed", sessionOf("Reviewer"))
+    await call("review_task", {
+      taskId: prerequisite.taskId,
+      decision: "accept",
+    })
+    const ready = await waitRequest("/waits/check", checkBody)
+    expect(await ready.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-1", fired: true }],
+    })
+    const replayedWake = await waitRequest("/waits/check", checkBody)
+    expect(await replayedWake.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-1", fired: true }],
+    })
+    await start(dependent.taskId)
+    const duplicateWake = await waitRequest("/waits/check", checkBody)
+    expect(await duplicateWake.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-1", fired: true }],
+    })
+    expect(executionsOf(dependent.taskId)).toHaveLength(1)
+
+    const interrupted = await call("interrupt_task", {
+      taskId: dependent.taskId,
+      reason: "Manual recovery",
+    })
+    expect(interrupted.status).toBe("doing")
+    const stale = await waitRequest("/waits/check", checkBody)
+    expect(await stale.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-1", fired: true }],
+    })
+
+    const malformed = await waitRequest("/waits/check", { v: 1, waits: "bad" })
+    expect(malformed.status).toBe(400)
+
+    const cancelledPrerequisite = await createTask("Cancelled prerequisite")
+    const cancelledDependent = await createTask("Cancelled dependency wait")
+    await call("add_dependency", {
+      taskId: cancelledDependent.taskId,
+      blockedByTaskId: cancelledPrerequisite.taskId,
+    })
+    await dispatch(cancelledDependent.taskId, "Out")
+    const outMember = state().teamMembers.find(
+      (member: any) => member.name === "Out",
+    )
+    const cancelledArgs = {
+      runId: state().teamRun.id,
+      taskId: cancelledDependent.taskId,
+      executionId: outMember.assignment.executionId,
+    }
+    const cancelledStart = await waitRequest("/waits/start", {
+      ...startBody,
+      wait: {
+        ...startBody.wait,
+        id: "orchestra/wait-cancelled",
+        args: cancelledArgs,
+        session: { id: sessionOf("Out"), directory },
+      },
+    })
+    const cancelledAccepted = await cancelledStart.json()
+    await call("cancel_task", {
+      taskId: cancelledPrerequisite.taskId,
+      reason: "Prerequisite withdrawn",
+    })
+    const refusedCancelledWait = await waitRequest("/waits/start", {
+      ...startBody,
+      wait: {
+        ...startBody.wait,
+        id: "orchestra/wait-cancelled-refused",
+        args: cancelledArgs,
+        session: { id: sessionOf("Out"), directory },
+      },
+    })
+    expect(await refusedCancelledWait.json()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("prerequisite was cancelled"),
+    })
+    const cancelledCheck = await waitRequest("/waits/check", {
+      v: 1,
+      requestId: "wait-cancelled-check",
+      waits: [{
+        id: "orchestra/wait-cancelled",
+        type: "orchestra/dependency-ready",
+        args: cancelledArgs,
+        state: cancelledAccepted.state,
+      }],
+    })
+    expect(await cancelledCheck.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-cancelled", fired: true }],
+    })
+    const malformedState = await waitRequest("/waits/check", {
+      v: 1,
+      requestId: "wait-malformed-state",
+      waits: [{
+        id: "orchestra/wait-cancelled",
+        type: "orchestra/dependency-ready",
+        args: cancelledArgs,
+        state: [],
+      }],
+    })
+    expect(await malformedState.json()).toMatchObject({
+      results: [{ id: "orchestra/wait-cancelled", fired: true }],
+    })
   })
 
   test("starts, reports partially, and repeats the report idempotently", async () => {
